@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    - "tcp://pypi.org:443"
+    - "tcp://*.pypi.org:443"
+    - "tcp://*.pythonhosted.org:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.cache/pip"
+    - "$HOME/.cache/uv"
+    - "$HOME/.cache/ms-playwright"
+    # Installs (global, --user, tool) go to the project's .pshield-local,
+    # never a directory on the host PATH, and its bin/ comes first on PATH
+    # in the sandbox. A workspace config can point them elsewhere.
+    - "{project_root|$PWD}/.pshield-local"
+    # Conda installs and pyenv's Pythons, writable as in the conda profile:
+    # pip installs into the active conda environment or pyenv version. Code
+    # installed there runs on the host, including conda's base environment,
+    # which `conda init` puts on the shell's PATH.
+    - "$HOME/miniconda*"
+    - "$HOME/anaconda*"
+    - "$HOME/mambaforge*"
+    - "$HOME/miniforge*"
+    - "$HOME/.pyenv"
+  ro:
+    # uv's Pythons and tools, read-only: venvs made outside the sandbox use
+    # these Pythons, and the tools run on the host, so a writable one would
+    # let a package replace code that runs unsandboxed. uv's credentials are
+    # not mounted: a project that needs them adds
+    # $HOME/.local/share/uv/credentials in its workspace config.
+    - "$HOME/.local/share/uv/python"
+    - "$HOME/.local/share/uv/tools"
+    # System-wide conda installs (root's to change)
+    - "/opt/conda"
+    - "/opt/miniconda"
+    - "/opt/miniforge"
+    # Commands installed outside the sandbox, read-only: a package could
+    # otherwise put code on the host PATH, where it runs unsandboxed.
+    - "$HOME/.local/bin"
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - PYTHONPATH
+    - VIRTUAL_ENV
+    - CONDA_*
+    - PYENV_*
+    - PIP_*
+    # TLS trust overrides for corporate CA bundles (system certs come from the
+    # site-wide /etc/ssl ro_append). REQUESTS_CA_BUNDLE also covers requests-based
+    # code run through the tool, which otherwise trusts only certifi's roots.
+    - SSL_CERT_FILE
+    - SSL_CERT_DIR
+    - REQUESTS_CA_BUNDLE
+    - CURL_CA_BUNDLE
+  overwrite:
+    PYTHONUSERBASE: "{project_root|$PWD}/.pshield-local"
+    PATH: '{project_root|$PWD}/.pshield-local/bin:{{ env "PATH" }}'

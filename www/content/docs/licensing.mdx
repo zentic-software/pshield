@@ -1,0 +1,58 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Licensing"
+description:
+  "pshield is open source under the Mozilla Public License 2.0, with commercial licences and support available from
+  Zentic Software Inc."
+---
+
+pshield is open source software developed by Zentic Software Inc. and released under the
+[Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) (MPL-2.0).
+
+## What does the MPL allow?
+
+Anyone, including companies of any size, may use, modify, and redistribute pshield for any purpose, commercial or not,
+at no cost.
+
+The MPL attaches one main condition, and only to redistribution. Whoever distributes pshield, modified or not, must make
+the source of pshield's own files, including any changes to them, available to recipients under the MPL. The condition
+applies file by file, so code in separate files, and software shipped alongside pshield, keeps whatever licence its
+author chooses.
+
+| Use                                                     | Obligation                                                   |
+| ------------------------------------------------------- | ------------------------------------------------------------ |
+| Run pshield on your machines or in CI, at any scale     | None                                                         |
+| Change pshield for internal use without distributing it | None                                                         |
+| Distribute pshield unmodified                           | Include the MPL text and tell recipients where the source is |
+| Distribute a modified pshield                           | Make your changes to pshield's files available under the MPL |
+| Ship pshield alongside your own software                | None for your own software                                   |
+
+The licence covers pshield itself. Using pshield gives Zentic no rights in the user's code, and the licence does not
+extend to the code or tools that pshield runs or sandboxes.
+
+## When is a commercial licence useful?
+
+A commercial licence from Zentic Software Inc. suits an organisation that wants to distribute a modified pshield without
+the MPL's source code condition, or whose policies require a negotiated licence, warranty, or indemnity. Zentic also
+offers support. Contact <Email kind="pshield" />.
+
+## What licence covers the profiles and documentation examples?
+
+The tool profiles installed under `/usr/share/pshield`, the YAML files that define each tool's sandbox, are public
+domain under CC0 1.0, because they are meant to be copied into `/etc/pshield` and adapted. Code examples in this
+documentation are CC0 1.0 for the same reason.
+
+## Where is the licence text?
+
+- Source repository and release tarball: `LICENSE` holds the full MPL-2.0 text.
+- Debian package: `/usr/share/doc/pshield/copyright` lists the licences of pshield, its profiles, and the third-party
+  code linked into the binaries. The MPL-2.0 text itself is in `/usr/share/common-licenses/MPL-2.0`.
+
+Every pshield source file carries the SPDX identifier `MPL-2.0`, and every vendor profile `CC0-1.0`, so licence scanners
+report both accurately.
+
+## Where to go next
+
+- [Installation](/docs/install): install the package or build from source.
+- [Threat model](/docs/concepts/threat-model): what the sandbox does and does not protect against.

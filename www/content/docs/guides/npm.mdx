@@ -1,0 +1,259 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Package managers"
+description: "Sandboxing npm, pip, and similar tools, including the date fence that blunts freshly published packages."
+---
+
+Package managers execute arbitrary code fetched from the network as a routine part of their job, while the capabilities
+they need are narrow and stable. That combination makes them the case pshield was designed around.
+
+## A minimal npm profile
+
+A profile is the YAML file that states what one tool may use on any machine. pshield ships one per supported tool in
+`/usr/share/pshield/`, and a copy in `/etc/pshield/` replaces it. A minimal npm profile has three sections: the hosts it
+may connect to (`network.allow`), the paths bind-mounted into its sandbox (`filesystem.rw` for read-write), and the host
+environment variables passed in (`environment.allow`, matched as globs).
+
+```yaml
+# A minimal npm profile. The shipped /usr/share/pshield/npm.yaml allows more hosts and paths.
+network:
+  allow:
+    - "tcp://*.npmjs.org:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.npm" # the cache. Without it every install is a cold fetch
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - NODE_*
+    - NPM_CONFIG_*
+```
+
+That is a complete, working profile. `$PWD` is read-write because npm writes `node_modules` and the lockfile there.
+`~/.npm` is read-write because it holds the cache, which takes a typical install from thirty seconds down to three.
+Nothing else in the home directory is present in the sandbox.
+
+The shipped profile adds hosts such as `*.npmjs.com`, `*.nodejs.org`, `*.yarnpkg.com`, and `github.com`, mounts the
+Playwright browser cache, mounts nvm's node versions read-only, and sets `NPM_CONFIG_PROXY`, `NPM_CONFIG_HTTPS_PROXY`,
+and `NPM_CONFIG_NOPROXY` to empty values. npm prefers its own proxy settings to `HTTP_PROXY`, so blanking them keeps a
+host-side npm proxy configuration from bypassing pshield's proxy. The node versions are read-only so that a package
+cannot replace `node`, `npm`, or a global command, which the host runs outside any sandbox. `npm install -g` installs
+into the project's `.pshield-local` folder instead, which later sandboxed runs in the project find on their `PATH` and
+your shell does not. See [Where installs go](/docs/guides/installs).
+
+<Callout kind="note" title="Install scripts need a shell">
+  Most postinstall scripts run through `/bin/sh` and call coreutils. The site config, `/etc/pshield/config.yaml`, adds
+  read-only mounts to every sandbox through its `filesystem.ro_append` list, which normally covers them with `/usr`,
+  `/bin`, `/lib`, and `/etc/ssl` (see [config.yaml](/docs/reference/config-yaml#filesystem)). An install that fails with "not found" for a command present
+  on the host usually points at that list.
+</Callout>
+
+## Which hosts does a project need?
+
+Registry hostnames are documented, but packages also fetch prebuilt native modules, Chromium builds, and font archives
+from other hosts. The refusals in the journal list those hosts exactly:
+
+```bash
+npm install
+journalctl --user -u pshield-service -n 50 | grep BLOCKED
+```
+
+```
+BLOCKED tool=npm run=a1b2c3d4 host=storage.googleapis.com:443 detail=not_in_allowlist proto=tcp profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:24:17Z
+BLOCKED tool=npm run=a1b2c3d4 host=objects.githubusercontent.com:443 detail=not_in_allowlist proto=tcp profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:24:18Z
+```
+
+Each line is a decision. If the project needs the host, add an entry with the port from the log, such as
+`tcp://objects.githubusercontent.com:443`. A host the project has no reason to contact stays blocked, and the refusal is
+itself evidence of what a dependency attempted. `detail=port_not_allowed` means the host is allowed on other ports: a
+package fetching over plain `http://` appears this way, on port 80.
+
+A host one project needs belongs in that project's workspace config, so other projects on the machine do not gain it. A
+workspace config is `.pshield/config.yaml` in the project root, committed with the code, and pshield applies it to every
+tool run in the project once root has registered the directory with `sudo pshield workspace add`. Its `append:` section
+adds entries to the profile's lists:
+
+```yaml
+# ~/projects/myapp/.pshield/config.yaml
+append:
+  network:
+    allow:
+      - "tcp://objects.githubusercontent.com:443"
+```
+
+Edit `/etc/pshield/npm.yaml` instead only when every project on the machine needs the host. See
+[Workspaces](/docs/concepts/workspaces).
+
+Records are not de-duplicated, so a tool that retries a blocked host produces one line per attempt. Filter with
+`sort -u` on the `host=` field, or by the `run=` value of one invocation.
+
+## The date fence
+
+Most malicious packages are detected and removed within hours to days of publication. Refusing packages published in the
+last week therefore avoids most of them, at the price of running a week behind on updates.
+
+The shipped npm profile sets no fence. To enforce one on every invocation, add two profile fields to a copy in
+`/etc/pshield/npm.yaml`. `args.forced_append` adds arguments to the command line of matching subcommands, and
+`environment.overwrite` sets a variable inside the sandbox to a fixed value. Both values use `{{ days_ago 7 }}`, a
+template that renders the date seven days before launch:
+
+```yaml
+args:
+  forced_append:
+    - subcommands: [install, i, add, update, up]
+      skip_if_present: "--before"
+      append:
+        - "--before={{ days_ago 7 }}"
+
+environment:
+  overwrite:
+    npm_config_before: "{{ days_ago 7 }}"
+```
+
+`forced_append` injects the CLI flag into install-like subcommands. `environment.overwrite` sets the equivalent
+`npm_config_*` variable, which npm reads as configuration, so the fence also covers operations the subcommand list does
+not name.
+
+```bash
+npm install some-package
+#   -> npm install some-package --before=2026-09-28
+
+npm install some-package --before=2026-01-01
+#   -> unchanged, because skip_if_present saw --before and suppressed the rule
+
+npm run build
+#   -> unchanged, because it is not an install-like subcommand
+```
+
+The template is evaluated at launch from `time.Now()`, so the date is current on every invocation and the profile never
+needs editing. Templates are validated when the profile loads, so a typo fails at startup.
+
+<Callout kind="warning" title="The fence is a heuristic">
+  A seven-day window helps against packages that are caught quickly. It does nothing against a long-dormant backdoor or
+  a compromise that goes unnoticed for a month. Keep lockfile integrity hashes and scanning alongside it.
+</Callout>
+
+## pip
+
+The pip profile has the same shape with pip's hosts and paths. Trimmed from the shipped file:
+
+```yaml
+# /usr/share/pshield/pip.yaml (trimmed)
+network:
+  allow:
+    - "tcp://pypi.org:443"
+    - "tcp://*.pythonhosted.org:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.cache/pip"
+  ro:
+    - "$HOME/.local/lib/python*"
+    - "$HOME/.local/bin"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - PIP_*
+    - PYTHONPATH
+    - VIRTUAL_ENV
+```
+
+`VIRTUAL_ENV` is forwarded so that pip installs into an active virtualenv exactly as it does unsandboxed, provided the
+venv directory lies inside `$PWD`. A virtualenv outside the project tree needs its own `filesystem.rw` entry, which a
+workspace config can supply.
+
+`~/.local/bin` is mounted read-only, and `pip install --user` installs into the project's `.pshield-local` folder
+instead. An active conda environment or pyenv version is writable, so pip installs into it as usual. A script that pip
+wrote to `~/.local/bin` would land on the host's `PATH`, where the next shell runs it outside any sandbox. The vendor
+`uv` profile does the same for `uv tool install` and `uv python install`. See
+[Where installs go](/docs/guides/installs).
+
+uv stores the credentials for private package indexes, from `uv auth login`, in `~/.local/share/uv/credentials`. No
+sandbox sees that folder, so a sandboxed install from a private index fails until the project's workspace config mounts
+it:
+
+```yaml
+append:
+  filesystem:
+    ro:
+      - "$HOME/.local/share/uv/credentials"
+```
+
+Only a registered workspace can do this, so a tool can never grant itself the credentials. The `uv` profile passes every
+`UV_*` variable, so credentials set in variables such as `UV_INDEX_<NAME>_PASSWORD` do reach the sandbox.
+
+pip has no `--before`. It has `--require-hashes`, a stronger guarantee, which a copy of the profile can enforce the same
+way:
+
+```yaml
+args:
+  forced_append:
+    - subcommands: [install]
+      skip_if_present: "--require-hashes"
+      append: ["--require-hashes"]
+```
+
+This breaks installs from a `requirements.txt` without hashes, which is the intended effect.
+
+## Tools that drive package managers
+
+A build tool or agent that shells out to several package managers can list their profiles under `include:`, which grants
+it the union of their hosts, mounts, and variables. The shipped `make` profile does this:
+
+```yaml
+# /usr/share/pshield/make.yaml
+include:
+  - npm
+  - npx
+  - pnpm
+  - yarn
+  - conda
+  - conda-lock
+  - pip
+  - pip3
+  - go
+  - cargo
+```
+
+`include:` only widens, so this profile reaches every host all ten profiles allow, on top of its own. That breadth suits
+a build entry point and is too wide for anything narrower. To cut it down, copy the file to `/etc/pshield/make.yaml` and
+remove entries. See [Composing profiles](/docs/concepts/profiles#composing-profiles-with-include).
+
+The profile's own entries are narrow. It mounts the working directory read-write and `/usr/include`, `/usr/lib`, and
+`/usr/share` read-only. It passes `PATH`, `HOME`, the locale, and the compiler and build variables (`CC`, `CXX`,
+`CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `MAKEFLAGS`). It gets no container engine socket, no access to the user's systemd
+manager, and no D-Bus, because each of them would let a recipe start a process outside the sandbox. A build that needs
+one can get it from a [`commands:` rule](/docs/reference/workspace-config#commands) scoped to that target.
+
+## Running a dev server
+
+`npm run dev` binds a port inside the sandbox's network namespace, which the host browser cannot reach. The
+`forward_sandbox_to_host` list names ports that pshield relays from the sandbox to the host loopback. Declare it in the
+workspace config, inside a `commands:` rule, which applies only when the command line matches its `match:` pattern:
+
+```yaml
+# ~/projects/myapp/.pshield/config.yaml
+commands:
+  - match: "npm run dev **"
+    append:
+      forward_sandbox_to_host: [3000]
+```
+
+The same field in `npm.yaml` would forward the port for every npm invocation on the machine. See
+[Loopback forwarding](/docs/guides/port-forwarding).
+
+## Where to go next
+
+- [Workspaces](/docs/concepts/workspaces): per-project hosts, mounts, and ports, and the registration that makes them
+  safe.
+- [Loopback forwarding](/docs/guides/port-forwarding): how dev-server and database ports cross the sandbox boundary.
+- [Profile schema](/docs/reference/profile-schema): every field used above, with validation rules.
+- [Log format](/docs/reference/logging): the full set of `BLOCKED` detail values.

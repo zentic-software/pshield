@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# PyCharm. pshield runs the `pycharm` command found on PATH (JetBrains Toolbox's
+# shell script, or a link to bin/pycharm of an unpacked tarball) with the shared
+# JetBrains profile: no IDE installs a `jetbrains` command of its own.
+include: [jetbrains]
+
+# include: does not carry port forwards over.
+forward_sandbox_to_host: [8080, 5000, 5173, 3000]

@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    - "tcp://proxy.golang.org:443"
+    - "tcp://sum.golang.org:443"
+    - "tcp://storage.googleapis.com:443"
+    - "tcp://*.googlesource.com:443"
+    - "tcp://github.com:443"
+    - "tcp://*.github.com:443"
+    - "tcp://*.githubusercontent.com:443"
+    - "tcp://golang.org:443"
+    - "tcp://*.golang.org:443"
+    - "tcp://gopkg.in:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    # The module cache and checksum database under the default GOPATH, and
+    # GOMODCACHE when it is set. A non-default GOPATH needs a site override
+    # that mounts its pkg/ read-write and its bin/ read-only.
+    - "$HOME/go/pkg"
+    - "$GOMODCACHE"
+    - "$HOME/.cache/go-build"
+    # Installs (global, --user, tool) go to the project's .pshield-local,
+    # never a directory on the host PATH, and its bin/ comes first on PATH
+    # in the sandbox. A workspace config can point them elsewhere.
+    - "{project_root|$PWD}/.pshield-local"
+  ro:
+    # Commands installed outside the sandbox, read-only: a module could
+    # otherwise put code on the host PATH, where it runs unsandboxed.
+    - "$HOME/go/bin"
+    - "/usr/local/go"
+    - "/usr/lib/go"
+    - "/usr/share/go"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - GOPATH
+    - GOROOT
+    - GOMODCACHE
+    - GOPROXY
+    - GOFLAGS
+    - GOPRIVATE
+    - GONOPROXY
+    - GONOSUMDB
+    - GOBIN
+    - CGO_ENABLED
+    - CGO_CFLAGS
+    - CGO_LDFLAGS
+    - CC
+    - CXX
+  overwrite:
+    GOBIN: "{project_root|$PWD}/.pshield-local/bin"
+    PATH: '{project_root|$PWD}/.pshield-local/bin:{{ env "PATH" }}'

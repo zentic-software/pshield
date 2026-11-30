@@ -1,0 +1,1866 @@
+/* SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+ * SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+ */
+
+/*
+ * Structural and prose CSS only. Component appearance comes from Mantine; this
+ * file covers the three things Mantine does not: the docs page grid, MDX
+ * typography, and code-block styling.
+ *
+ * The site is light only. app/layout.tsx forces Mantine's light scheme, so
+ * there are no dark overrides here and none should be added.
+ */
+
+:root {
+  --site-header-h: 56px;
+  --docs-sidebar-w: 268px;
+  --docs-toc-w: 220px;
+  /* The measure: 1160px content, 32px gutter. */
+  --content-max: 1160px;
+  --prose-max: 46rem;
+
+  /*
+   * The site's own values, not Mantine's defaults.
+   *
+   * Note the hierarchy: the page ground is the *grey* (#F7F8FA, set on
+   * `body`) and cards sit on it in white. Getting these two the wrong way
+   * round makes every bordered card read as flat, because it matches the page
+   * it is supposed to sit above.
+   */
+  --page-bg: #f7f8fa;
+  --surface-raised: #ffffff;
+  --surface-code: #ffffff; /* inline code is white + bordered */
+  --border-subtle: #e4e7ec;
+  --text-body: #4a5160;
+  --text-dim: #98a1b3;
+  --heading-color: #0b0d12;
+  --header-bg: rgba(255, 255, 255, 0.86);
+  --link-color: #2445c7;
+  --highlight-bg: rgba(47, 84, 235, 0.1);
+
+  /* Pale brand panel: step tiles and callout grounds. */
+  --tint-bg: #eef2ff;
+  --tint-fg: #2445c7;
+
+  /* The terminal panel is dark on the light site; see its section below. */
+  --surface-terminal: #0d1017;
+  --terminal-border: #1e2430;
+
+  /* A coloured lift under primary CTAs, hairlines under buttons, and a deep
+   * ambient shadow under the hero terminal panel. */
+  --shadow-brand: 0 8px 20px -8px rgba(47, 84, 235, 0.6);
+  --shadow-brand-hover: 0 14px 28px -10px rgba(47, 84, 235, 0.65);
+  --shadow-button: 0 1px 2px rgba(11, 13, 18, 0.06);
+  --shadow-button-hover: 0 8px 18px -10px rgba(11, 13, 18, 0.28);
+  --shadow-panel: 0 1px 2px rgba(11, 13, 18, 0.08), 0 40px 72px -32px rgba(11, 13, 18, 0.45);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  padding: 0;
+  margin: 0;
+}
+
+body {
+  background-color: var(--page-bg);
+}
+
+a {
+  color: inherit;
+}
+
+/* --------------------------------------------------------------------------
+ * Marketing page scaffolding
+ *
+ * Each section sets its own vertical rhythm (80px into the hero,
+ * 112px between the body sections, 96px before the closing pair) rather than
+ * one uniform gap, so the spacing is a prop rather than a token.
+ * ------------------------------------------------------------------------ */
+
+.section {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding-inline: 32px;
+}
+
+/*
+ * Full-bleed colour bands.
+ *
+ * The background has to sit on an outer element, not on `.section` — that is a
+ * centred 1160px box, so colouring it would paint a stripe down the middle of
+ * the viewport rather than an edge-to-edge band. Hence
+ * `<section class="band …"><div class="section">…</div></section>`.
+ *
+ * Each band also re-declares the surfaces that sit *on* it. Cards are white, so
+ * a white band would make every card vanish except for its border; on those
+ * bands the card surface flips to the grey instead. `--mantine-color-body` is
+ * what Mantine's Paper and Card resolve their background from, so overriding it
+ * here scopes the flip to that band's subtree without touching any component.
+ *
+ * Only two greys plus the brand tint are used. Giving all six sections their own
+ * colour reads as stripes; alternation gives the page rhythm without it.
+ */
+.band > .section {
+  padding-block: 72px;
+  /*
+   * Query container for the home page's fluid headings, which size in `cqi`
+   * (percent of this box's content width) rather than `vw`. Every heading
+   * reaches its ceiling once the content box is ~900px wide, so on any desktop
+   * window they render at one fixed size regardless of the viewport the
+   * browser reports — zoom, sidebars, and fingerprinting resistance
+   * all change `vw`. Inline-size containment is safe here: the box's width
+   * comes from its parent, never from its content.
+   */
+  container-type: inline-size;
+}
+
+.bandGround {
+  background: var(--page-bg);
+}
+
+.bandRaised {
+  background: #ffffff;
+  --surface-raised: #f7f8fa;
+  --surface-code: #f7f8fa;
+  --mantine-color-body: #f7f8fa;
+}
+
+/* The closing band. Tinted, so the content sits directly on it with no card. */
+.bandTint {
+  background: var(--tint-bg);
+}
+
+.heroSection {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  text-align: center;
+}
+
+/* Display type wants tighter tracking than body copy. -0.02em matches the
+ * wordmark. */
+.heroSection h1 {
+  letter-spacing: -0.02em;
+}
+
+/* --------------------------------------------------------------------------
+ * Hero emphasis: "Effortless"
+ *
+ * The word stays in heading ink — the accent is a drawn stroke beneath it, not
+ * a recolour. Two layered paths give it weight: a wide translucent one reading
+ * as ink bleed, and a narrower solid one as the line itself.
+ *
+ * `preserveAspectRatio="none"` lets the SVG stretch to whatever width the word
+ * occupies at the current clamp size, and `vector-effect: non-scaling-stroke`
+ * stops that horizontal stretch from distorting the stroke weight — without it
+ * the line would read thin and tall.
+ *
+ * The reveal is a clip wipe rather than a dash offset — see the `heroDraw`
+ * keyframes below for why a dash cannot work alongside non-scaling-stroke.
+ * ------------------------------------------------------------------------ */
+
+.heroUnderline {
+  position: relative;
+  display: inline-block;
+  /* The stroke is painted outside the text box; keep it from being clipped by
+   * the heading's line box. */
+  white-space: nowrap;
+}
+
+/*
+ * The word's colour: a gradient across the `shield` blue ramp rather
+ * than a flat fill. Applied as a separate class from `.heroUnderline` so the
+ * colour and the stroke stay independently removable.
+ *
+ * The flat colour is declared first as the fallback, and the gradient only
+ * inside `@supports` — without `background-clip: text`, `color: transparent`
+ * would render an invisible headline. The underline's own `stroke` is set
+ * explicitly, so `color: transparent` here never reaches it.
+ */
+.heroAccent {
+  color: var(--mantine-color-shield-6);
+}
+
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  .heroAccent {
+    background-image: linear-gradient(
+      100deg,
+      var(--mantine-color-shield-8) 0%,
+      var(--mantine-color-shield-6) 30%,
+      var(--mantine-color-shield-4) 50%,
+      var(--mantine-color-shield-6) 70%,
+      var(--mantine-color-shield-8) 100%
+    );
+    background-size: 220% 100%;
+    background-position: 0% 50%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent; /* Safari needs this as well */
+    animation: heroSheen 9s ease-in-out infinite;
+  }
+}
+
+@keyframes heroSheen {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+.heroUnderlineArt {
+  position: absolute;
+  /*
+   * Pinned to exactly the word: `left: 0` and `width: 100%` of the inline-block
+   * span, whose width *is* the text. The paths then run from x=0 to x=300 of
+   * the viewBox, so stroke length equals word length by construction rather
+   * than by arithmetic. Any overhang belongs in the path data, not here.
+   */
+  left: 0;
+  width: 100%;
+  /*
+   * -0.12em / 0.3em keeps the lower pass a few pixels below the descenders
+   * at a 76px headline. Hung much lower, it crowds the headline's second line.
+   *
+   * The 14px floor matters because `non-scaling-stroke` holds the stroke
+   * widths at a constant pixel size while this box scales with the font. At
+   * the clamp's 38px floor a pure em box brings the two passes close enough
+   * that 4px and 3px strokes nearly merge; the floor keeps them separated.
+   */
+  bottom: -0.12em;
+  height: max(14px, 0.3em);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.heroUnderlineArt path {
+  fill: none;
+  stroke: var(--mantine-color-shield-6);
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  /* `both` so the reduced-motion override lands on the drawn state. */
+  animation: heroDraw 400ms cubic-bezier(0.62, 0.04, 0.3, 1) both;
+}
+
+/*
+ * Two passes of a pen, not one stroke doubled. They draw in sequence rather
+ * than together — the second starting while the first is still finishing — and
+ * it is lighter and thinner, the way a second pass over the same word usually
+ * is. Equal weight and simultaneous timing is what makes a double underline
+ * look like a border-bottom instead of a hand.
+ */
+.heroUnderlineArt path:nth-child(1) {
+  stroke-width: 4;
+  animation-delay: 180ms;
+}
+
+.heroUnderlineArt path:nth-child(2) {
+  stroke-width: 3;
+  opacity: 0.68;
+  animation-delay: 305ms;
+}
+
+/* Thinner passes on small screens, for the same reason as the height floor:
+ * the strokes do not scale, so at a 38px headline a 4px line is proportionally
+ * twice as heavy as it is at 76px. */
+@media (max-width: 47.99em) {
+  .heroUnderlineArt path:nth-child(1) {
+    stroke-width: 2.5;
+  }
+  .heroUnderlineArt path:nth-child(2) {
+    stroke-width: 2;
+  }
+}
+
+/*
+ * A left-to-right wipe, not a dash reveal.
+ *
+ * The obvious way to draw an SVG stroke is `pathLength="1"` with an animated
+ * `stroke-dashoffset`. That is incompatible with `vector-effect:
+ * non-scaling-stroke`, which this underline needs so the horizontal stretch
+ * from `preserveAspectRatio="none"` does not distort the stroke weight:
+ * non-scaling-stroke resolves stroke geometry — dash lengths included — in
+ * screen pixels, so `pathLength` is ignored for the dash and `dasharray: 1`
+ * becomes a literal 1px on / 1px off hairline. That combination was why the
+ * stroke never looked like a full-width line regardless of the path data.
+ *
+ * A clip wipe reveals the painted result and so sidesteps path units entirely.
+ * The vertical insets are heavily negative because `inset()` on an SVG child
+ * resolves against the path's *geometric* bounding box, which excludes the
+ * stroke — clipping at 0 would shave the stroke width and the round caps off.
+ */
+@keyframes heroDraw {
+  from {
+    clip-path: inset(-300% 100% -300% -4%);
+  }
+  to {
+    clip-path: inset(-300% -4% -300% -4%);
+  }
+}
+
+/*
+ * Section header: heading and lead side by side on wide viewports, stacked
+ * when they no longer fit. `gap: 16px 64px` does both: 64px
+ * between the columns, 16px once they wrap.
+ */
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px 64px;
+}
+
+.sectionHead > :first-child {
+  flex: 0 1 auto;
+}
+
+.sectionHead > :last-child {
+  flex: 1 1 360px;
+  max-width: 520px;
+}
+
+/* --------------------------------------------------------------------------
+ * Docs layout: sidebar | content | table of contents
+ * ------------------------------------------------------------------------ */
+
+.docsShell {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: var(--docs-sidebar-w) minmax(0, 1fr) var(--docs-toc-w);
+  gap: var(--mantine-spacing-xl);
+  align-items: start;
+  padding: 0 var(--mantine-spacing-md);
+}
+
+/*
+ * The scrolling part of each side column, fixed to the window (see
+ * components/DocsPane.tsx, which trims the height so the pane ends above the
+ * footer). `left` stays auto, so the pane keeps its slot's place in the grid.
+ */
+.docsPane {
+  position: fixed;
+  top: var(--site-header-h);
+  height: calc(100vh - var(--site-header-h));
+  overflow-y: auto;
+  padding-block: var(--mantine-spacing-lg);
+  scrollbar-width: thin;
+  /*
+   * Scroll shadows: a pane taller than the window shows a shade at each edge
+   * that has more links past it. The two page-coloured covers scroll with the
+   * content (`local`) and hide the fixed shades once an end is reached.
+   */
+  background:
+    linear-gradient(var(--page-bg) 30%, transparent) center top / 100% 40px,
+    linear-gradient(transparent, var(--page-bg) 70%) center bottom / 100% 40px,
+    radial-gradient(farthest-side at 50% 0, rgba(11, 13, 18, 0.14), transparent) center top / 100% 12px,
+    radial-gradient(farthest-side at 50% 100%, rgba(11, 13, 18, 0.14), transparent) center bottom / 100% 12px;
+  background-repeat: no-repeat;
+  background-attachment: local, local, scroll, scroll;
+}
+
+.docsSidebar .docsPane {
+  width: var(--docs-sidebar-w);
+}
+
+.docsToc .docsPane {
+  width: var(--docs-toc-w);
+}
+
+.docsMain {
+  min-width: 0;
+  padding-block: var(--mantine-spacing-xl);
+}
+
+/* Tablet: drop the TOC. Mobile: drop the sidebar too — the header burger and
+ * the in-page "Documentation menu" button both open it in a Drawer. */
+@media (max-width: 74.99em) {
+  .docsShell {
+    grid-template-columns: var(--docs-sidebar-w) minmax(0, 1fr);
+  }
+  .docsToc {
+    display: none;
+  }
+}
+
+@media (max-width: 61.99em) {
+  .docsShell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .docsSidebar {
+    display: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * MDX prose
+ * ------------------------------------------------------------------------ */
+
+.prose {
+  max-width: var(--prose-max);
+  font-size: var(--mantine-font-size-md);
+  line-height: 1.7;
+  color: var(--text-body);
+}
+
+.prose > * + * {
+  margin-top: var(--mantine-spacing-md);
+}
+
+.prose h2,
+.prose h3,
+.prose h4 {
+  margin-top: calc(var(--mantine-spacing-xl) * 1.4);
+  margin-bottom: var(--mantine-spacing-xs);
+  scroll-margin-top: calc(var(--site-header-h) + var(--mantine-spacing-md));
+  color: var(--heading-color);
+  line-height: 1.3;
+}
+
+.prose h2 {
+  font-size: calc(var(--mantine-font-size-xl) * 1.08);
+  padding-bottom: var(--mantine-spacing-xs);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.prose h3 {
+  font-size: var(--mantine-font-size-lg);
+}
+
+.prose h4 {
+  font-size: var(--mantine-font-size-md);
+}
+
+/* Heading anchors: revealed on hover, always reachable by keyboard. */
+.prose .headingAnchor {
+  margin-left: 0.4em;
+  opacity: 0;
+  text-decoration: none;
+  color: var(--mantine-color-shield-6);
+  transition: opacity 120ms ease;
+}
+
+.prose h2:hover .headingAnchor,
+.prose h3:hover .headingAnchor,
+.prose h4:hover .headingAnchor,
+.prose .headingAnchor:focus-visible {
+  opacity: 1;
+}
+
+.prose a:not(.headingAnchor) {
+  color: var(--link-color);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 1.4rem;
+}
+
+.prose li + li {
+  margin-top: 0.35rem;
+}
+
+.prose li > ul,
+.prose li > ol {
+  margin-top: 0.35rem;
+}
+
+.prose blockquote {
+  margin: var(--mantine-spacing-md) 0;
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border-left: 3px solid var(--mantine-color-shield-6);
+  background: var(--surface-raised);
+  color: var(--text-dim);
+}
+
+.prose blockquote > :first-child {
+  margin-top: 0;
+}
+
+.prose hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin-block: var(--mantine-spacing-xl);
+}
+
+/*
+ * Inline code. The `:not(pre) >` guard keeps fenced blocks out, so shiki output
+ * is unaffected. Scoped to `main` as well as `.prose` so the marketing pages,
+ * which write <code> inside Mantine <Text>, get the same treatment.
+ */
+main :not(pre) > code,
+.prose :not(pre) > code {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 0.86em;
+  /* White ground, hairline border, 6px radius. */
+  padding: 0.1em 0.42em;
+  border-radius: var(--mantine-radius-xs);
+  background: var(--surface-code);
+  border: 1px solid var(--border-subtle);
+  /* Long identifiers (kernel.apparmor_restrict_unprivileged_userns) must wrap
+   * rather than widen the page on a phone. */
+  overflow-wrap: break-word;
+}
+
+/* Short inline code stays on one line. Set by the `code` mapping in
+ * mdx-components.tsx, which decides what counts as short. Mantine's inline
+ * <Code> on the TSX pages only ever holds short identifiers, so it is always
+ * kept whole. */
+.codeNowrap,
+.mantine-Code-root:not([data-block]) {
+  white-space: nowrap;
+}
+
+/* Tables scroll horizontally rather than widening the page. */
+.prose .tableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--mantine-radius-md);
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.prose th,
+.prose td {
+  text-align: left;
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.prose th {
+  background: var(--surface-raised);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.prose tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* --------------------------------------------------------------------------
+ * Code blocks (shiki output from @shikijs/rehype)
+ *
+ * The plugin is configured with the single github-light theme, so token
+ * colours and the <pre> background arrive as inline styles and need no rules.
+ * ------------------------------------------------------------------------ */
+
+.prose pre {
+  overflow-x: auto;
+  padding: var(--mantine-spacing-md);
+  border-radius: var(--mantine-radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-code);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: calc(var(--mantine-font-size-sm) * 0.95);
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.prose pre code {
+  font-family: inherit;
+  font-size: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  white-space: pre;
+}
+
+/* Lines marked with shiki's `[!code highlight]` notation. */
+.shiki .highlighted {
+  display: inline-block;
+  width: 100%;
+  background-color: var(--highlight-bg);
+  box-shadow: inset 2px 0 0 var(--mantine-color-shield-6);
+}
+
+/* --------------------------------------------------------------------------
+ * Terminal transcript blocks (hand-authored, not shiki)
+ *
+ * These are dark on the light site on purpose — a transcript reads as a
+ * terminal, and inverting it to a light background makes it read as a code
+ * sample instead, which is a different thing.
+ * ------------------------------------------------------------------------ */
+
+.terminal {
+  background: var(--surface-terminal);
+  border: 1px solid var(--terminal-border);
+  /* 20px: this panel is treated as a card, not a code block. */
+  border-radius: var(--mantine-radius-xl);
+  overflow: hidden;
+  box-shadow: var(--shadow-panel);
+  /*
+   * Required, not cosmetic: the panel sits inside .heroSection, which is
+   * `text-align: center`, and a transcript inherits that and centres every
+   * line and every grid cell.
+   */
+  text-align: left;
+}
+
+.terminalBar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--terminal-border);
+}
+
+.terminalDots {
+  display: flex;
+  gap: 8px;
+}
+
+.terminalLabel {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 13px;
+  color: #98a1b3;
+}
+
+.terminalDot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #343b4a;
+}
+
+.terminalBody {
+  margin: 0;
+  /* Generous for breathing room inside the panel. This also widens it, since
+   * the panel is sized by its content. */
+  padding: 28px 36px 32px;
+  overflow-x: auto;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 14px;
+  line-height: 1.5;
+  color: #e6e9f0;
+}
+
+/*
+ * YAML config panel. Unlike the transcript it is a plain <pre>, so it keeps
+ * its own whitespace and needs no grid — but it should not stretch to the
+ * terminal's content width either, so it wraps rather than scrolls.
+ */
+.configBody {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.configBody .cfgToken {
+  color: var(--mantine-color-shield-3);
+  font-weight: 600;
+}
+
+/* Structured transcript: stacked blocks, then the aligned grid. */
+.terminalStructured {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/*
+ * Three columns — operation, result, annotation — on ONE grid, so every row
+ * shares the same column widths and the results form a true vertical line.
+ *
+ * The middle column is a fixed 140px, which is the whole trick: it is what
+ * makes the ALLOWED pill and the BLOCKED/ENOENT text start at the same x
+ * regardless of how long the operation beside them is. Sizing that column to
+ * its content instead would let each row set its own width.
+ *
+ * The outer columns are `minmax(max-content, 1fr)` — equal shares of the
+ * slack, each with a floor at its own content width. Two things fall out of
+ * that:
+ *
+ *   - Equal outer columns put the fixed 160px result column in the exact
+ *     horizontal centre of the panel, so ENOENT/BLOCKED/ALLOWED read as a
+ *     centred spine rather than drifting left.
+ *   - Both columns grow to absorb the panel's full width, so the annotations
+ *     are not left with a wide dead margin to their right.
+ *
+ * The `max-content` floor is what stops a monospace operation like
+ * `CONNECT registry.npmjs.org:443` from wrapping when the panel narrows —
+ * a plain `minmax(0, 1fr)` would let it collapse and break mid-token.
+ */
+.terminalGrid {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) 160px minmax(max-content, 1fr);
+  gap: 12px 32px;
+  align-items: center;
+}
+
+/*
+ * `display: contents` removes the row wrapper from layout, so its three spans
+ * become direct children of .terminalGrid and participate in the shared
+ * columns. The element still exists for keying and for the mobile override
+ * below, where it becomes a real block again.
+ */
+.terminalGridRow {
+  display: contents;
+}
+
+/* The single allowed result gets the brand pill, which makes it the one piece
+ * of colour-as-emphasis on an otherwise salmon-and-grey panel. */
+.tPill {
+  justify-self: start;
+  padding: 3px 10px;
+  /* 6px rather than fully rounded. At this size a capsule reads as a status
+   * chip; a small radius keeps it looking like part of the transcript. Matches
+   * the scale's `xs`, which inline code uses too: the closest analogue to a
+   * chip sitting in a line of monospace. */
+  border-radius: var(--mantine-radius-xs);
+  background: var(--mantine-color-shield-6);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/*
+ * The three-column form needs about 650px. Below that the grid collapses to
+ * one column and the rows go back to being blocks, which keeps each operation
+ * grouped with its own result and note instead of scattering eighteen loose
+ * cells down a single column.
+ *
+ * Because both outer columns floor at their content width, the grid cannot
+ * shrink below 252px (longest operation) + 160px (fixed result) + 160px
+ * (longest note) + 2 x 32px gaps + 2 x 36px body padding = 708px. 49em (784px)
+ * less the 64px section gutter leaves 720px, clear of that. `.terminalBody`
+ * keeps `overflow-x: auto` as a backstop, so an error here degrades to a
+ * scrollable panel rather than a broken page.
+ */
+@media (max-width: 49em) {
+  .terminalGrid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .terminalGridRow {
+    display: block;
+  }
+  .terminalGridRow > span {
+    display: block;
+  }
+  .terminalBody {
+    padding: 18px 18px 20px;
+    font-size: 13px;
+  }
+}
+
+/*
+ * The transcript is monochrome plus one warm accent. White marks what
+ * happened, grey annotates it, and salmon marks everything that was refused.
+ * There is no green and no red anywhere on the site. That reads as calmer
+ * than a red/green pair and keeps the refusals, which are the point of the
+ * panel, as the only colour on it.
+ */
+.terminalBody .tCmd {
+  color: #ffffff;
+}
+.terminalBody .tDim {
+  color: #98a1b3;
+}
+.terminalBody .tAllow {
+  color: #ffffff;
+}
+.terminalBody .tBlock {
+  color: #ffa07a;
+}
+
+/*
+ * pshield's startup banner, coloured as internal/banner/banner.go colours it
+ * in a terminal: blue box, bold cyan title, dim content. It scrolls on its own
+ * on a narrow screen rather than widening the whole transcript. Line height is
+ * tighter than the transcript's so the vertical bars join up.
+ */
+.tBannerScroll {
+  overflow-x: auto;
+}
+.tBanner {
+  margin: 0;
+  font: inherit;
+  line-height: 1.25;
+  white-space: pre;
+}
+.tGlyph {
+  display: inline-block;
+  width: 1ch;
+  text-align: center;
+}
+.terminalBody .tBannerBox {
+  color: var(--mantine-color-shield-4);
+}
+.terminalBody .tBannerTitle {
+  color: #67e8f9;
+  font-weight: 700;
+}
+
+/* --------------------------------------------------------------------------
+ * Button states
+ *
+ * Applied through Mantine's static class names so every Button and ActionIcon
+ * on the site picks it up without per-call props. Only colour and shadow
+ * animate: buttons never move. Filled buttons carry the brand's coloured
+ * shadow at rest (here rather than as an inline style on each CTA, which
+ * would beat the hover rule below) and deepen it on hover; default buttons get
+ * a hairline shadow and a brand-tinted border on hover.
+ *
+ * Mantine's stock `:active` 1px nudge is cancelled for the same reason.
+ * Hover is gated on `(hover: hover)` so touch devices do not keep the hover
+ * state after a tap.
+ * ------------------------------------------------------------------------ */
+.mantine-Button-root,
+.mantine-ActionIcon-root {
+  transition:
+    background-color 200ms ease,
+    border-color 200ms ease,
+    color 200ms ease,
+    box-shadow 250ms ease;
+}
+
+.mantine-Button-root:active,
+.mantine-ActionIcon-root:active {
+  transform: none;
+}
+
+.mantine-Button-root[data-variant='filled'] {
+  box-shadow: var(--shadow-brand);
+}
+
+.mantine-Button-root[data-variant='default'] {
+  box-shadow: var(--shadow-button);
+}
+
+@media (hover: hover) {
+  .mantine-Button-root[data-variant='filled']:where(:not([data-disabled], :disabled, [data-loading])):hover {
+    box-shadow: var(--shadow-brand-hover);
+  }
+
+  .mantine-Button-root[data-variant='default']:where(:not([data-disabled], :disabled, [data-loading])):hover {
+    box-shadow: var(--shadow-button-hover);
+    border-color: var(--mantine-color-shield-2);
+  }
+}
+
+/*
+ * Text links (Mantine Anchor with underline="hover", the theme default). The
+ * underline is always present but transparent at rest, so hover can fade it in
+ * — `text-decoration-line` itself cannot be transitioned — alongside a slight
+ * darkening of the link colour. Nothing moves; same timing as the buttons.
+ */
+.mantine-Anchor-root[data-underline='hover'] {
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition:
+    color 200ms ease,
+    text-decoration-color 200ms ease;
+}
+
+@media (hover: hover) {
+  .mantine-Anchor-root[data-underline='hover']:hover {
+    color: var(--mantine-color-shield-8);
+    text-decoration-color: currentColor;
+  }
+}
+
+.mantine-Anchor-root[data-underline='hover']:focus-visible {
+  text-decoration-color: currentColor;
+}
+
+/*
+ * EmailReveal's button: a blurred placeholder as wide as the hidden name, then the real "@domain", read
+ * as one link-coloured word in running text. The placeholder is bullets under
+ * a blur, so it looks like a hidden name without being one. Hover sharpens the
+ * blur a little and underlines the whole, the same cue as a link.
+ */
+.emailReveal {
+  display: inline;
+  font: inherit;
+  color: var(--link-color);
+  cursor: pointer;
+  border-radius: 3px;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 0.2em;
+  transition: text-decoration-color 200ms ease;
+}
+
+.emailRevealMask {
+  /* EmailReveal sets the width to the hidden name's; the bullets beyond it are clipped. */
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+  filter: blur(3.5px);
+  user-select: none;
+  transition: filter 200ms ease;
+}
+
+@media (hover: hover) {
+  .emailReveal:hover {
+    text-decoration-color: currentColor;
+  }
+
+  .emailReveal:hover .emailRevealMask {
+    filter: blur(2.5px);
+  }
+}
+
+.emailReveal:focus-visible {
+  outline: 2px solid var(--link-color);
+  outline-offset: 2px;
+  text-decoration-color: currentColor;
+}
+
+/*
+ * Feature cards ("How it works" steps, "What a profile controls"). On hover the
+ * card lifts 2px, its border picks up a faint brand tint with a soft shadow,
+ * and the tinted tile fills with the brand colour. Same 200ms timing as the
+ * buttons; the reduced-motion rule below collapses it to an instant change.
+ * The tile's colours live here rather than inline so hover can override them.
+ */
+.tintTile {
+  background: var(--tint-bg);
+  color: var(--tint-fg);
+  transition:
+    background-color 200ms ease,
+    color 200ms ease;
+}
+
+/* The arrow, not the text I-beam, over the card body. Links keep their pointer
+ * (the UA sets it on :any-link), and the text stays selectable. */
+.hoverCard {
+  cursor: default;
+  transition:
+    border-color 200ms ease,
+    box-shadow 250ms ease,
+    transform 250ms ease;
+}
+
+@media (hover: hover) {
+  .hoverCard:hover {
+    transform: translateY(-2px);
+    border-color: var(--mantine-color-shield-2);
+    box-shadow: var(--shadow-button-hover);
+  }
+
+  .hoverCard:hover .tintTile {
+    background: var(--mantine-color-shield-6);
+    color: #fff;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Printing (the CLA page's "Print or save" button): drop site chrome and controls so the printout is the agreement
+ * plus the signature receipt. Mark any on-screen-only control with className="no-print". */
+@media print {
+  header,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * Docs figures (components/Diagram.tsx, Architecture, Forwarding, ActionCall,
+ * PolicyMerge)
+ *
+ * A figure is a stack of lanes. Each lane is a grid whose columns and named
+ * areas the figure sets through --dg-cols and --dg-areas, and again through the
+ * -narrow variants for figures under 520px wide, where lanes stack and every
+ * arrow points down. The docs column is 576px wide beside the TOC. Arrows
+ * between lanes (.dgDrop) sit on the same columns, so they line up with the
+ * first one.
+ * ------------------------------------------------------------------------ */
+
+.dg {
+  --dg-brand: #2f54eb;
+  --dg-line: #8a9bdc;
+  --dg-dash: rgba(47, 84, 235, 0.5);
+  --dg-inset: 15px;
+  container: dg / inline-size;
+  margin-inline: 0;
+  margin-block: var(--mantine-spacing-xl);
+  line-height: 1.4;
+}
+
+.dgLane {
+  background: var(--page-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 12px calc(var(--dg-inset) - 1px) 14px;
+}
+
+.dgLaneSandbox {
+  background: var(--tint-bg);
+  border: 1.5px dashed var(--dg-dash);
+  padding-inline: calc(var(--dg-inset) - 1.5px);
+}
+
+.dgGap {
+  height: 14px;
+}
+
+.dgLaneHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 10px;
+}
+
+.dgStep {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--heading-color);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.dgLaneSandbox .dgStep {
+  background: var(--dg-brand);
+}
+
+.dgLaneName {
+  color: var(--heading-color);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.dgLaneWhere {
+  color: #6b7385;
+  font-size: 12.5px;
+}
+
+.dgHeads,
+.dgGrid {
+  display: grid;
+  grid-template-columns: var(--dg-cols);
+}
+
+.dgHeads {
+  margin-bottom: 6px;
+  color: #6b7385;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.dgGrid {
+  grid-template-areas: var(--dg-areas);
+  align-items: stretch;
+}
+
+.dgNode {
+  min-width: 0;
+  padding: 10px 12px 11px;
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow:
+    0 1px 2px rgba(11, 13, 18, 0.05),
+    0 8px 18px -12px rgba(11, 13, 18, 0.22);
+}
+
+.dgNode-pshield {
+  border-color: rgba(47, 84, 235, 0.4);
+  box-shadow:
+    0 1px 2px rgba(11, 13, 18, 0.05),
+    0 10px 20px -12px rgba(47, 84, 235, 0.45);
+}
+
+.dgNode-secret {
+  background: #fffdf8;
+  border-style: dashed;
+  border-color: #e6cf9f;
+  box-shadow: none;
+}
+
+.dgNodeInside {
+  background: var(--tint-bg);
+  border-style: dashed;
+  border-color: var(--dg-dash);
+  box-shadow: none;
+}
+
+.dgIcon {
+  float: left;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: -2px 8px 0 0;
+  border-radius: 8px;
+  background: #eef0f4;
+  color: var(--text-body);
+}
+
+.dgNodeInside .dgIcon {
+  background: #ffffff;
+}
+
+.dgNode-pshield .dgIcon {
+  background: var(--dg-brand);
+  color: #ffffff;
+}
+
+.dgNode-secret .dgIcon {
+  background: #fdf0d5;
+  color: #9a6400;
+}
+
+.dgNodeText {
+  display: block;
+  overflow-wrap: break-word;
+}
+
+.dgTitle {
+  display: block;
+  min-height: 22px;
+  color: var(--heading-color);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.dgMono {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 13px;
+}
+
+.dgDesc {
+  display: block;
+  clear: left;
+  margin-top: 6px;
+  color: var(--text-body);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.dgArrowLabel {
+  padding: 1px 7px;
+  background: #ffffff;
+  border: 1px solid rgba(47, 84, 235, 0.25);
+  border-radius: 8px;
+  color: #2445c7;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.dgArrowLine {
+  position: relative;
+  display: block;
+  background: var(--dg-line);
+}
+
+.dgArrowLine::after {
+  content: '';
+  position: absolute;
+}
+
+/* Sideways: the label above a horizontal line. */
+.dgArrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: center;
+  gap: 4px;
+  padding-inline: 6px;
+}
+
+.dgArrow-right .dgArrowLine,
+.dgArrow-left .dgArrowLine {
+  width: 100%;
+  height: 2px;
+}
+
+.dgArrow-right .dgArrowLine::after {
+  top: 50%;
+  right: -2px;
+  transform: translateY(-50%);
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 8px solid var(--dg-line);
+}
+
+.dgArrow-left .dgArrowLine::after {
+  top: 50%;
+  left: -2px;
+  transform: translateY(-50%);
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-right: 8px solid var(--dg-line);
+}
+
+/* Down, within a lane or between lanes: the line centred, its label to the right. */
+.dgArrow-down,
+.dgDropCell {
+  position: relative;
+  display: flex;
+  align-self: stretch;
+  justify-content: center;
+  padding-block: 4px;
+}
+
+.dgArrow-down .dgArrowLine,
+.dgDropCell .dgArrowLine {
+  width: 2px;
+  height: 28px;
+}
+
+.dgDropCell {
+  padding-block: 0;
+}
+
+.dgDropCell .dgArrowLine {
+  height: 40px;
+}
+
+.dgArrow-down .dgArrowLine::after,
+.dgDropCell .dgArrowLine::after {
+  bottom: -1px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 8px solid var(--dg-line);
+}
+
+.dgArrow-down .dgArrowLabel,
+.dgDropCell .dgArrowLabel {
+  position: absolute;
+  top: 50%;
+  left: calc(50% + 12px);
+  transform: translateY(-50%);
+}
+
+.dgDrop {
+  display: grid;
+  grid-template-columns: var(--dg-cols);
+  padding-inline: var(--dg-inset);
+}
+
+.dgFacts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dg .dgFacts li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 3px 10px;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid rgba(47, 84, 235, 0.2);
+  border-radius: 999px;
+  color: #2445c7;
+  font-size: 12px;
+}
+
+.dgCaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-top: 12px;
+  color: #6b7385;
+  font-size: 12.5px;
+}
+
+.dgLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dgSwatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+}
+
+.dgSwatch-pshield {
+  background: var(--dg-brand);
+}
+
+.dgSwatch-sandbox {
+  background: var(--tint-bg);
+  border: 1.5px dashed var(--dg-dash);
+}
+
+.dgSwatch-secret {
+  background: #fdf0d5;
+  border: 1.5px dashed #e6cf9f;
+}
+
+/* PolicyMerge: numbered layers joined by a rail, ending in the result. */
+
+.dg .dgStack {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dg .dgStack > .dgLayer {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding-bottom: 12px;
+}
+
+.dgLayer::before {
+  content: '';
+  position: absolute;
+  top: 28px;
+  bottom: 0;
+  left: 13px;
+  width: 2px;
+  background: var(--dg-line);
+}
+
+.dgLayerResult::before {
+  display: none;
+}
+
+.dgLayerNum {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 2px solid var(--dg-line);
+  color: #2445c7;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.dgLayerResult .dgLayerNum {
+  background: var(--dg-brand);
+  border-color: var(--dg-brand);
+  color: #ffffff;
+}
+
+.dgLayerCard {
+  min-width: 0;
+  padding: 10px 14px 12px;
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow:
+    0 1px 2px rgba(11, 13, 18, 0.05),
+    0 8px 18px -12px rgba(11, 13, 18, 0.22);
+}
+
+.dgLayerResult .dgLayerCard {
+  background: var(--tint-bg);
+  border-color: rgba(47, 84, 235, 0.4);
+}
+
+.dgLayerTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.dgLayerTitle {
+  color: var(--heading-color);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dgOp {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--tint-bg);
+  color: #2445c7;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.dgLayerResult .dgOp {
+  background: #ffffff;
+}
+
+.dgLayerSource {
+  display: block;
+  margin-top: 4px;
+  color: #6b7385;
+  font-size: 12.5px;
+}
+
+.dgLayerSource code {
+  font-size: 11.5px;
+}
+
+.dg .dgChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dg .dgChips li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 8px;
+  background: #f4f6fb;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--heading-color);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.dg .dgLayerResult .dgChips li {
+  background: #ffffff;
+  border-color: rgba(47, 84, 235, 0.25);
+}
+
+.dgChips svg {
+  flex: none;
+  color: var(--dg-brand);
+}
+
+.dgLayerNote {
+  display: block;
+  margin-top: 8px;
+  color: var(--text-body);
+  font-size: 12.5px;
+}
+
+.dgLayerNote code {
+  font-size: 11.5px;
+}
+
+.dgLayerSource code,
+.dgLayerNote code {
+  white-space: nowrap;
+}
+
+.dgFlush {
+  margin-block: 0;
+}
+
+.dgPlus {
+  display: flex;
+  justify-content: center;
+  padding-block: 6px;
+}
+
+.dgPlus span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--tint-bg);
+  color: #2445c7;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Row: lanes side by side, joined by arrows, each lane one column. */
+.dgRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px minmax(0, 1fr) 84px minmax(0, 1fr);
+  align-items: stretch;
+}
+
+/* Three lanes share one row, so each gives its nodes a little more room. */
+.dgRow .dgLane {
+  padding-inline: 11px;
+}
+
+.dgRow .dgLaneSandbox {
+  padding-inline: 10.5px;
+}
+
+.dgRow .dgFacts {
+  align-self: start;
+  margin-top: 12px;
+}
+
+/* Placed explicitly, so the lanes and arrows after it still fill row 1. */
+.dgLaneNote {
+  grid-row: 2;
+  grid-column: 3;
+  margin: 10px 0 0;
+  padding: 7px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: #6b7385;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+@container dg (max-width: 860px) {
+  .dgRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Back in source order, straight under the sandbox lane. */
+  .dgLaneNote {
+    grid-row: auto;
+    grid-column: auto;
+  }
+
+  .dgRow > .dgArrow-right {
+    position: relative;
+    align-self: stretch;
+    justify-content: center;
+    padding-block: 6px;
+  }
+
+  .dgRow > .dgArrow-right .dgArrowLine {
+    width: 2px;
+    height: 36px;
+  }
+
+  .dgRow > .dgArrow-right .dgArrowLine::after {
+    top: auto;
+    right: auto;
+    bottom: -1px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-top: 8px solid var(--dg-line);
+    border-right: 5px solid transparent;
+    border-bottom: 0;
+    border-left: 5px solid transparent;
+  }
+
+  .dgRow > .dgArrow-right .dgArrowLabel {
+    position: absolute;
+    top: 50%;
+    left: calc(50% + 12px);
+    transform: translateY(-50%);
+  }
+}
+
+@container dg (max-width: 520px) {
+  .dgGrid,
+  .dgDrop {
+    grid-template-columns: var(--dg-cols-narrow, minmax(0, 1fr));
+  }
+
+  .dgGrid {
+    grid-template-areas: var(--dg-areas-narrow);
+  }
+
+  .dgDrop {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dgHeads {
+    display: none;
+  }
+
+  .dgArrow-right,
+  .dgArrow-left {
+    position: relative;
+    align-self: stretch;
+    justify-content: center;
+    padding-block: 4px;
+  }
+
+  .dgArrow-right .dgArrowLine,
+  .dgArrow-left .dgArrowLine {
+    width: 2px;
+    height: 28px;
+  }
+
+  .dgArrow-right .dgArrowLine::after,
+  .dgArrow-left .dgArrowLine::after {
+    top: auto;
+    right: auto;
+    bottom: -1px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-top: 8px solid var(--dg-line);
+    border-right: 5px solid transparent;
+    border-bottom: 0;
+    border-left: 5px solid transparent;
+  }
+
+  .dgArrow-right .dgArrowLabel,
+  .dgArrow-left .dgArrowLabel,
+  .dgDropCell .dgArrowLabel {
+    position: absolute;
+    top: 50%;
+    left: calc(50% + 12px);
+    transform: translateY(-50%);
+  }
+
+  .dgDropCell .dgArrowLabel {
+    max-width: calc(50% - 16px);
+    white-space: normal;
+  }
+
+  .dgFacts {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-top: 12px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * Motion: the hero transcript and the animated figure
+ *
+ * Every element's resting style is its finished state, and each animation
+ * only holds it back until its moment (fill `backwards`, never `forwards`: see
+ * tShow). Under reduced motion the block at the
+ * end turns these animations off outright (the global rule above shortens
+ * them but keeps their delays), so the finished state shows at once.
+ * ------------------------------------------------------------------------ */
+
+/*
+ * The transcript plays once, the way a terminal shows a command run: the
+ * command types out behind a caret, then the output prints a whole line at a
+ * time with no transition, and a fresh prompt follows. Rows come at slightly
+ * uneven intervals, as real output does. Only the ALLOWED pill keeps moving: it
+ * pings for as long as the page is open.
+ */
+.terminalAnimated {
+  --t-type: 280ms;
+  --t-char: 28ms;
+  --t-out: calc(var(--t-type) + var(--chars) * var(--t-char) + 240ms);
+  --t-lead: calc(var(--t-out) + 280ms);
+  --t-rows: calc(var(--t-lead) + 360ms);
+  --t-step: 220ms;
+  --t-footer: calc(var(--t-rows) + var(--rows) * var(--t-step) + 360ms);
+  --t-prompt: calc(var(--t-footer) + 200ms);
+}
+
+.terminalAnimated .tTyped {
+  display: inline-block;
+  vertical-align: bottom;
+  overflow: hidden;
+  white-space: pre;
+  /* One step per character. In a monospace font 1ch is one glyph, so each step
+   * shows one more and the caret beside it moves with the text. */
+  animation: tType calc(var(--chars) * var(--t-char)) steps(var(--chars), end) var(--t-type) backwards;
+}
+
+.tCaret,
+.tPrompt {
+  display: none;
+}
+
+.terminalAnimated .tCaret {
+  display: inline-block;
+  width: 0.55ch;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: #e6e9f0;
+  /* Gone once the command is entered, as the output starts. */
+  animation:
+    tBlink 0.9s step-end infinite,
+    tGone 1ms linear var(--t-out) forwards;
+}
+
+/* pshield prints its banner as one block, so it appears whole. */
+.terminalAnimated .tBannerScroll {
+  animation: tShow 1ms step-end var(--t-out) backwards;
+}
+
+.terminalAnimated .tLead {
+  animation: tShow 1ms step-end var(--t-lead) backwards;
+}
+
+/* A row's three cells print together, as one line. */
+.terminalAnimated .terminalGridRow {
+  --t-row: calc(var(--t-rows) + var(--i) * var(--t-step) + var(--t-jitter, 0ms));
+}
+
+.terminalAnimated .terminalGridRow:nth-child(3n + 2) {
+  --t-jitter: 110ms;
+}
+
+.terminalAnimated .terminalGridRow:nth-child(3n) {
+  --t-jitter: 40ms;
+}
+
+.terminalAnimated .tOp,
+.terminalAnimated .tVerdict,
+.terminalAnimated .tNote {
+  animation: tShow 1ms step-end var(--t-row) backwards;
+}
+
+.terminalAnimated .tPill.tVerdict {
+  animation:
+    tShow 1ms step-end var(--t-row) backwards,
+    tPing 2s cubic-bezier(0, 0, 0.2, 1) calc(var(--t-row) + 150ms) infinite;
+}
+
+.terminalAnimated .tFooter {
+  animation: tShow 1ms step-end var(--t-footer) backwards;
+}
+
+.terminalAnimated .tPrompt {
+  display: block;
+  animation: tShow 1ms step-end var(--t-prompt) backwards;
+}
+
+.tCursor {
+  display: inline-block;
+  width: 0.55ch;
+  height: 1.05em;
+  vertical-align: text-bottom;
+  background: #e6e9f0;
+}
+
+.terminalAnimated .tCursor {
+  animation: tBlink 0.9s step-end infinite;
+}
+
+@keyframes tType {
+  from {
+    width: 0;
+  }
+  to {
+    width: calc(var(--chars) * 1ch);
+  }
+}
+
+@keyframes tBlink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Hidden at both ends, so the result does not depend on where the run stops. */
+@keyframes tGone {
+  from,
+  to {
+    visibility: hidden;
+  }
+}
+
+/* Hidden until its moment, then shown with no transition. `step-end` holds the
+ * `from` value for the whole (1ms) run and `backwards` keeps it through the
+ * delay. The shown state is the resting style, never the animation's last frame:
+ * Chromium sums the calc() delays in floating point and can finish a run at
+ * progress 0.9999999999999, where `step-end` still gives `from`, so a `forwards`
+ * fill would leave the line hidden for good. */
+@keyframes tShow {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A ring that spreads out from the pill and fades. The pill itself does not move. */
+@keyframes tPing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(47, 84, 235, 0.75);
+  }
+  75%,
+  100% {
+    box-shadow: 0 0 0 10px rgba(47, 84, 235, 0);
+  }
+}
+
+/*
+ * Figures. The sandbox outline is an SVG rect over the lane's border, centred
+ * on it, so its dashes can march clockwise.
+ */
+.dgLaneSandbox {
+  position: relative;
+}
+
+.dgMarch {
+  display: none;
+}
+
+.dgAnimated .dgLaneSandbox {
+  border-color: transparent;
+}
+
+.dgAnimated .dgMarch {
+  position: absolute;
+  top: -0.75px;
+  left: -0.75px;
+  display: block;
+  width: calc(100% + 1.5px);
+  height: calc(100% + 1.5px);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.dgAnimated .dgMarch rect {
+  fill: none;
+  stroke: var(--dg-dash);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 5;
+  animation: dgMarch 900ms linear infinite;
+}
+
+@keyframes dgMarch {
+  to {
+    stroke-dashoffset: -11;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminalAnimated *,
+  .terminalAnimated *::before,
+  .terminalAnimated *::after,
+  .dgAnimated *,
+  .dgAnimated *::before,
+  .dgAnimated *::after {
+    animation: none !important;
+  }
+
+  .terminalAnimated .tCaret {
+    display: none;
+  }
+}

@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    # crates.io: the API, the sparse index, and crate downloads
+    - "tcp://crates.io:443"
+    - "tcp://index.crates.io:443"
+    - "tcp://static.crates.io:443"
+    # rustup's update check (`rustup check`, which RustRover runs). The
+    # toolchains are read-only here, so nothing it finds can be installed.
+    - "tcp://static.rust-lang.org:443"
+    # Git dependencies
+    - "tcp://github.com:443"
+    - "tcp://*.github.com:443"
+    - "tcp://*.githubusercontent.com:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    # The download caches under the default CARGO_HOME. The rest of ~/.cargo
+    # is not writable: its bin/ is on the host PATH, and config.toml can name
+    # programs (linkers, runners, credential providers) that cargo runs on the
+    # host, so a crate's build script could otherwise plant code there.
+    - "$HOME/.cargo/registry"
+    - "$HOME/.cargo/git"
+    # Installs (global, --user, tool) go to the project's .pshield-local,
+    # never a directory on the host PATH, and its bin/ comes first on PATH
+    # in the sandbox. A workspace config can point them elsewhere.
+    - "{project_root|$PWD}/.pshield-local"
+  ro:
+    # rustup's proxies (cargo, rustc, ...) and any installed commands
+    - "$HOME/.cargo/bin"
+    - "$HOME/.cargo/config.toml"
+    - "$HOME/.cargo/config"
+    # Toolchains, read-only for the same reason: rustup runs them on the host.
+    # rustup cannot install or update one in the sandbox, so a
+    # rust-toolchain.toml naming a missing toolchain needs `rustup toolchain
+    # install` outside it first.
+    - "$HOME/.rustup"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    # Not CARGO_*: CARGO_REGISTRY_TOKEN and CARGO_REGISTRIES_<name>_TOKEN are
+    # credentials, and nothing in the sandbox publishes.
+    - RUSTUP_TOOLCHAIN
+    - RUSTFLAGS
+    - RUSTDOCFLAGS
+    - RUST_BACKTRACE
+    - RUST_LOG
+    - CARGO_TARGET_DIR
+    - CARGO_BUILD_*
+    - CARGO_INCREMENTAL
+    - CARGO_TERM_*
+    - CC
+    - CXX
+  overwrite:
+    CARGO_INSTALL_ROOT: "{project_root|$PWD}/.pshield-local"
+    PATH: '{project_root|$PWD}/.pshield-local/bin:{{ env "PATH" }}'

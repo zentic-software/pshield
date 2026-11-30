@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# CLion. pshield runs the `clion` command found on PATH (JetBrains Toolbox's
+# shell script, or a link to bin/clion of an unpacked tarball) with the shared
+# JetBrains profile. CLion bundles CMake, Ninja, and GDB, and the system
+# compilers are under /usr, which every sandbox mounts read-only.
+include: [jetbrains]
+
+# include: does not carry port forwards over.
+forward_sandbox_to_host: [8080, 5000, 5173, 3000]

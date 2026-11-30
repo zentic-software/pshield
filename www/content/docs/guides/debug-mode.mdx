@@ -1,0 +1,233 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Debug mode"
+description:
+  "Using PSHIELD_DEBUG=1 to see what a sandboxed tool tried to reach, and turning each failure into the policy entry
+  that fixes it."
+---
+
+Debug mode shows what a sandboxed tool tried to use and could not, so a failing profile or workspace config can be fixed
+from evidence. It is switched on for one command by setting `PSHIELD_DEBUG=1`:
+
+```bash
+PSHIELD_DEBUG=1 npm install
+```
+
+A tool under pshield sees only what its policy grants, and the policy comes from two kinds of configuration: the tool's
+profile, which applies on the whole machine, and the workspace config of a registered project, which adds what one
+project needs (see [Workspaces](/docs/concepts/workspaces)). Anything the policy leaves out is absent from the sandbox,
+so a missing entry surfaces as an ordinary error inside the tool, such as `No such file or directory`, a variable that
+reads as unset, or a refused connection. The error rarely names the entry that is missing. Debug mode closes that gap.
+
+## What does debug mode record?
+
+With debug mode on, pshield adds four kinds of output to the run:
+
+- Before the tool starts, the resolved policy: the profile file in use and the complete `bwrap` command, which lists
+  every mount and variable the sandbox receives.
+- While the tool runs, a trace of each file it opens or creates, each environment variable it reads, and each program it
+  starts, in the tool and every child process. The trace streams to the systemd journal.
+- When the tool exits, a summary on stderr that lists the host paths the tool looked for but could not see, and the
+  environment variables it read.
+- Diagnostics that are otherwise suppressed: connection errors of the in-sandbox proxy, `pshield-bridge`, for forwarded
+  ports and UDP, and every D-Bus message a GUI application sends, including the ones that pass the filter.
+
+Network decisions need no debug mode. `pshield-service`, the host process that checks each connection, logs every
+allowed and refused connection all the time (see [Network failures](#network-failures)).
+
+To enable debug mode for every run on the machine, set `debug: true` in `/etc/pshield/config.yaml`. `PSHIELD_DEBUG`
+accepts `1` or `true`. pshield also sets `PSHIELD_DEBUG=1` inside the sandbox, so the tool's own scripts can see it.
+
+<Callout kind="warning" title="Debug mode records secrets">
+  The trace logs the value of every environment variable the tool reads, so a token such as `NPM_TOKEN` or an API key
+  that the policy passes through ends up in the journal. The text of each trace line is written by the tool itself, so
+  a tool can also make it look like another record. Turn debug mode on for one command while fixing a policy, not as a
+  standing setting, and replace any credential that a debug run read if others can read your journal.
+</Callout>
+
+## Reading the output
+
+### The resolved policy
+
+These lines print to stderr before the tool starts:
+
+```text
+[pshield debug] tool:    npm
+[pshield debug] profile: /usr/share/pshield/npm.yaml
+[pshield debug] binary:  /usr/lib/node_modules/npm/bin/npm-cli.js (found on the host PATH)
+[pshield debug] command: bwrap [--unshare-net --unshare-pid ... --ro-bind /usr /usr --bind /home/you/projects/myapp /home/you/projects/myapp ...]
+[pshield debug] network logs: journalctl --user -u pshield-service -n 50
+```
+
+`profile:` names the file pshield loaded. A profile copied to `/etc/pshield/` replaces the shipped one in
+`/usr/share/pshield/`, so this line settles which of the two is in effect. `binary:` names the program pshield starts.
+pshield finds it on the caller's own `PATH` at launch, resolves symlinks, and mounts that one file read-only unless a
+site-wide mount already covers it. When the path found was a symlink, the line names it too. The tool starts under the
+path that follows the last `--` in `command:`. `command:` is the sandbox exactly as built, after the workspace config
+and any command rule were applied. Every path the tool can see appears there as a `--bind`, `--ro-bind`, or
+`--dev-bind`, and every variable as a `--setenv`. A path absent from this line is absent from the sandbox.
+
+### The trace
+
+Each traced call becomes one `DEBUG` line in the journal. The message starts with the process ID and ends with the
+return value, and a failed call names its errno:
+
+```text
+DEBUG tool=npm run=a1b2c3d4 msg=4711 openat(AT_FDCWD, "/home/you/.npmrc", O_RDONLY) = -1 ENOENT ts=2026-10-01T10:26:02Z
+DEBUG tool=npm run=a1b2c3d4 msg=4711 getenv("npm_config_registry") = nil ts=2026-10-01T10:26:02Z
+DEBUG tool=npm run=a1b2c3d4 msg=4733 execve("/bin/sh", ["sh", "-c", "node install.js"]) ts=2026-10-01T10:26:03Z
+```
+
+`run=` identifies one invocation, so a filter on it separates one command from others running at the same time:
+
+```bash
+journalctl --user -u pshield-service -o cat -f | grep '^DEBUG'
+journalctl --user -u pshield-service | grep 'run=a1b2c3d4'
+```
+
+`-o cat` prints the records without the journal's timestamp and host prefix, so a pattern anchored with `^` matches.
+
+The traced calls are `open`, `openat`, `creat`, `mkdir`, `mkdirat`, `getenv`, `secure_getenv`, `execve`, `execvp`,
+`posix_spawn`, and `posix_spawnp`, plus the large-file variants on glibc. The field-level format is in
+[Debug traces](/docs/reference/logging#debug-traces).
+
+### The summary
+
+When the tool exits, pshield compares the trace with the policy and prints what deserves attention:
+
+```text
+[pshield debug] filesystem writes outside rw paths:
+  /home/you/.config/configstore/update-notifier-npm.json
+[pshield debug] filesystem reads outside ro/rw paths (consider adding to ro):
+  /home/you/.npmrc
+  /etc/npmrc
+[pshield debug] environment variable reads by tool:
+  HOME
+  PATH
+  npm_config_registry (not set — add to policy if needed)
+```
+
+The three lists answer different questions:
+
+- Writes outside the mounts are writes that succeeded outside the policy's read-write mounts and outside `/tmp`, `/run`,
+  `/proc`, and `/dev`. Unless a site-wide `rw_append` mount in `/etc/pshield/config.yaml` covers the path, it does not
+  exist on the host, so the file disappears when the run ends. A tool that expects such a file to persist needs the path
+  mounted read-write.
+- Reads outside the mounts are paths the tool tried to open, got `ENOENT` for, and that exist on the host. Each one is a
+  file the tool wanted and the policy did not mount. This list is the most direct guide to missing `ro` entries.
+- Environment reads list every variable the tool asked for. A variable marked `not set` was absent inside the sandbox.
+  It may be unset on the host as well, so only a variable that the tool needs and the host defines belongs in the
+  policy.
+
+## Turning a failure into a policy entry
+
+Each symptom below names the trace evidence to look for and the policy field that fixes it. The fields are described in
+[Workspace config](/docs/reference/workspace-config) and [Profile schema](/docs/reference/profile-schema).
+
+### A file the tool cannot find
+
+The tool reports `No such file or directory` for a path that exists on the host, and the summary lists it under reads
+outside the mounts. Mount it read-only under `filesystem.ro`, or read-write under `filesystem.rw` if the tool writes
+there. Mount the narrowest path that works: the one file, or its directory, and never `$HOME`.
+
+### A write that fails with a read-only error
+
+The tool reports `Read-only file system`, and the trace shows the call failing with `EROFS`:
+
+```bash
+journalctl --user -u pshield-service | grep 'run=a1b2c3d4' | grep EROFS
+```
+
+The path is mounted, but read-only. Move it from `filesystem.ro` to `filesystem.rw`. The summary does not list failed
+writes, so the trace is the place to find them.
+
+### A command that is not found
+
+The tool's own program is found before the sandbox exists. pshield looks it up on the caller's `PATH` and mounts that
+one file, and when the lookup fails it stops with `pshield: "NAME" not found in PATH — is it installed?`. Only that file
+is mounted, so a program that needs files beside it, such as an interpreter or bundled libraries, still needs their
+directory in the policy.
+
+A `command not found` from inside the tool concerns a program the tool starts later. Those resolve through `PATH` inside
+the sandbox, so the error means the directory that holds the program is not mounted, or the sandbox's `PATH` does not
+reach it. Find the program's directory on the host with `command -v`, then check the `command:` line for a mount that
+covers it. An `execve` line in the trace shows each program a script tried to start.
+
+### A variable the tool does not see
+
+The summary lists the variable as `not set`, while the host defines it. Pass it through with `environment.allow`, as a
+name or a glob such as `NODE_*`, or set a fixed value with `environment.overwrite`.
+
+### Network failures
+
+A refused connection is logged whether or not debug mode is on:
+
+```text
+BLOCKED tool=npm run=a1b2c3d4 host=objects.githubusercontent.com:443 detail=not_in_allowlist proto=tcp profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:24:17Z
+```
+
+`detail=not_in_allowlist` means no entry allows the host, and `detail=port_not_allowed` means the host is allowed on
+other ports. Add an entry with the host and port from the log, such as `tcp://objects.githubusercontent.com:443`, to
+`network.allow`. The other `detail=` values are listed in
+[BLOCKED detail values](/docs/reference/logging#blocked-detail-values).
+
+```bash
+journalctl --user -u pshield-service -o cat | grep 'run=a1b2c3d4' | grep '^BLOCKED'
+```
+
+### A forwarded port that does not answer
+
+A forwarded port relays connections between the host loopback and the sandbox loopback (see
+[Loopback forwarding](/docs/guides/port-forwarding)). A connection to a port with no listener on the far side is normal,
+for example while a dev server is still starting, so the bridge reports relay errors only in debug mode. With
+`PSHIELD_DEBUG=1` they print to the tool's terminal.
+
+### A D-Bus call that fails
+
+A GUI application reaches desktop services over D-Bus through a filter that pshield configures from the policy's `dbus:`
+section. Refused messages are always logged as `DBUS_LOG` records with `verdict=denied` or `verdict=hidden`. Debug mode
+adds the messages that passed, which helps when a call goes through and the application still misbehaves. See
+[D-Bus records](/docs/reference/logging#d-bus-records).
+
+## Where does the fix belong?
+
+A fix belongs in the workspace config when only one project needs it, such as a project's own cache directory or its
+staging host. It belongs in the profile when the tool needs it in every project, such as its own configuration file.
+Both are read again at the next launch, so the next `PSHIELD_DEBUG=1` run tests the change directly.
+
+```yaml
+# ~/projects/myapp/.pshield/config.yaml: entries added to the profile for this project only
+append:
+  filesystem:
+    ro: ["$HOME/.npmrc"]
+  network:
+    allow: ["tcp://objects.githubusercontent.com:443"]
+```
+
+A profile change goes into a copy under `/etc/pshield/`, because an upgrade replaces the shipped file in
+`/usr/share/pshield/` (see [Profiles](/docs/concepts/profiles)).
+
+## What the trace cannot see
+
+The trace comes from a library that pshield preloads into the tool with `LD_PRELOAD`, so it sees only calls that go
+through the C library:
+
+- A statically linked binary ignores `LD_PRELOAD` and produces no trace.
+- Go programs make system calls directly, without libc, so their file and environment accesses do not appear even when
+  the binary is dynamically linked.
+- Any program that issues a system call directly bypasses the library in the same way.
+
+A missing trace line is therefore no proof that the tool did not touch a path. For such tools, the `command:` line, the
+tool's own error messages, and the network log remain available.
+
+If the library is not installed, pshield prints
+`[pshield debug] libpshield-trace.so not found; install with: make install` and runs the tool without a trace. If
+`pshield-service` is too old to accept trace lines, the trace goes only to the summary.
+
+## Where to go next
+
+- [Adding a tool](/docs/guides/adding-a-tool): the whole workflow for a tool pshield does not ship.
+- [Log format](/docs/reference/logging): every record type and field, with query recipes.
+- [Workspace config](/docs/reference/workspace-config): the fields a project uses to add what the trace showed missing.
+- [Profile schema](/docs/reference/profile-schema): the same fields for a tool's machine-wide baseline.

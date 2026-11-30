@@ -1,0 +1,9 @@
+Copyright 2026 Zentic Software Inc. All rights reserved.
+
+This file, and every file that carries the SPDX identifier
+LicenseRef-Zentic-Proprietary, is proprietary to Zentic Software Inc. No
+licence to use, copy, modify, or distribute it is granted, except as Zentic
+Software Inc. agrees in writing.
+
+Being able to read these files in a public repository does not grant any
+licence to them.

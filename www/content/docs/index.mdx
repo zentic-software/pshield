@@ -1,0 +1,157 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Overview"
+description:
+  "What pshield is, how a project's workspace config and a tool's profile define a sandbox, and where the boundary
+  stops."
+---
+
+pshield runs each developer tool, such as npm, pip, or an AI agent, in a bubblewrap sandbox. The sandbox contains only
+the files, network hosts, and environment variables that the tool's policy grants. Everything else is absent from the
+sandbox, so no rule has to deny it.
+
+The policy comes from two YAML files:
+
+- A profile describes one tool and applies on the whole machine. The npm profile, for example, grants npm its registry
+  and its download cache. pshield ships a default profile for each supported tool in `/usr/share/pshield/`, and a copy
+  edited in `/etc/pshield/` takes its place.
+- A workspace config describes one project. It lives at `.pshield/config.yaml` in the project root, is committed with
+  the code, and adds what that project needs on top of each tool's profile. pshield reads it only after root has
+  registered the directory as a workspace, because a tool running in the project could otherwise write its own config.
+
+```yaml
+# trimmed from /usr/share/pshield/npm.yaml: what npm needs anywhere
+network:
+  allow: ["tcp://*.npmjs.org:443"]
+filesystem:
+  rw: ["$PWD", "$HOME/.npm"]
+environment:
+  allow: [PATH, HOME, NODE_*]
+```
+
+```yaml
+# ~/projects/myapp/.pshield/config.yaml: what this project adds
+append:
+  network:
+    allow: ["tcp://staging.internal.example:443"]
+
+commands:
+  - match: "npm run dev **"
+    append:
+      forward_sandbox_to_host: [3000]
+```
+
+The workspace config above has two parts. `append:` adds entries to the profile's lists for every tool run in the
+project, here one more allowed host. `commands:` holds rules that apply only to a matching command line, here forwarding
+port 3000 out of the sandbox for `npm run dev`, so that a browser on the host can open the dev server.
+
+`npm run dev` in `~/projects/myapp` can then reach the npm registry and the staging host, write the project tree and the
+npm cache, read `PATH`, `HOME`, and the `NODE_*` variables, and serve port 3000 to a browser on the host. `~/.ssh` and
+`AWS_SECRET_ACCESS_KEY` do not exist inside its sandbox, and every other host is unreachable.
+
+Every component runs as the invoking user. There is no setuid binary and no privileged daemon. The process that checks
+network connections, `pshield-service`, is a systemd `--user` service with the user's own privileges. Root is needed
+only to change files under `/etc/pshield`, which is where profiles are overridden, workspaces are registered, and the
+directories that tools may start in are listed.
+
+## Why pshield?
+
+A developer workstation runs unreviewed code many times a day, with the developer's full access. `npm install` executes
+the `postinstall` script of every package in the dependency tree under the user's uid, so one compromised package can
+read `~/.ssh/id_rsa`, collect cloud tokens from the environment, and send them to any host that resolves. A pip build
+backend, an IDE extension, and the shell commands of an AI agent run with the same access.
+
+The established defences decide which code to trust, and leave what trusted code can reach unbounded:
+
+- A lockfile pins the exact code installed, and a version that was already compromised when the lock was taken stays
+  pinned.
+- A scanner flags packages already known to be malicious, so a new compromise passes until someone reports it.
+- Code review covers the project's own code and rarely extends to transitive dependencies.
+
+pshield limits what the code can reach once it runs. A sandboxed tool can use only the hosts, paths, and environment
+variables declared for it, whether or not its code is malicious.
+
+That bound depends on the project more than on the tool. Two projects that use npm need the same registry, but one also
+calls a staging API and the other serves a dev server on port 3000. This is why the policy is split between a profile
+per tool and a config per project.
+
+## How does pshield work?
+
+Every launch runs three steps: Merge, Sandbox, and Enforce. pshield merges the configuration files that apply to the
+tool into one policy, runs the tool in a sandbox built from that policy, and checks each network connection the tool
+makes against it. Every file is read again at each launch, so an edit applies to the next command without a restart.
+
+<Architecture />
+
+[Architecture](/docs/concepts/architecture) lists each process and socket in the figure.
+
+### 1. Merge the configuration files
+
+pshield loads the tool's profile: the copy in `/etc/pshield/` if one exists, otherwise the default in
+`/usr/share/pshield/`, plus any other profiles it pulls in with `include:`. If the working directory lies inside a
+registered workspace, pshield applies that project's `.pshield/config.yaml` on top, together with the files it lists
+under its own `include:`. The workspace config can add hosts, mounts, and ports, or narrow the profile's lists. The site
+config, `/etc/pshield/config.yaml`, adds the read-only mounts that every tool receives.
+
+The result is one policy: the hosts the tool may connect to, the paths mounted into its sandbox, and the environment
+variables it receives. A policy only lists what to grant, and it has nothing to deny, because the sandbox starts empty.
+[Workspaces](/docs/concepts/workspaces) explains how a project config changes a profile.
+
+### 2. Sandbox the tool
+
+pshield starts the tool under bubblewrap (`bwrap`) with an empty filesystem, an empty environment, and its own network,
+PID, UTS, and IPC namespaces. It then mounts the paths the policy lists and passes in the variables it allows, and
+nothing else.
+
+Anything the policy leaves out does not exist in the sandbox. A read of `~/.aws/credentials` returns `ENOENT` because
+the file was never mounted, so there is no permission check to get past. See
+[Default-deny](/docs/concepts/default-deny).
+
+### 3. Enforce the allow list on every connection
+
+The sandbox has no network route. Its one way out is a unix socket mounted from the host, which crosses the namespace
+boundary because a unix socket is a file.
+
+Inside the sandbox, `pshield-bridge` serves as the tool's HTTP and SOCKS proxy (`HTTP_PROXY` and `ALL_PROXY`) and sends
+each connection request through that socket, tagged with a secret token for the run. On the host, `pshield-service` uses
+the token to find the run's allowed hosts, connects or refuses, and logs the decision to the systemd journal:
+
+```
+ALLOWED tool=npm run=a1b2c3d4 host=registry.npmjs.org:443 proto=tcp rule="tcp://*.npmjs.org:443" route=direct peer=104.16.24.34:443 profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:23:01Z
+BLOCKED tool=npm run=a1b2c3d4 host=evil.example:443 detail=not_in_allowlist proto=tcp profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:23:02Z
+```
+
+`rule=` names the allowed host entry that matched, and `detail=` gives the reason for a refusal, so a missing entry can
+be read straight from the log. A tool that ignores the proxy variables cannot connect at all, because it has no route.
+See [Log format](/docs/reference/logging).
+
+## What it does not do
+
+<Callout kind="security" title="Know the boundary">
+  pshield operates above the kernel trust boundary. A kernel or bubblewrap escape defeats it, and that is outside the
+  threat model.
+</Callout>
+
+- It does not protect against kernel or bubblewrap exploits. The sandbox is as strong as the user namespaces and
+  bubblewrap beneath it, so a tool that exploits a vulnerability in either escapes completely. Keep both patched. See
+  [Kernel and bubblewrap escape](/docs/concepts/threat-model#kernel-and-bubblewrap-escape).
+- It cannot detect a compromised package registry. If an allowed host serves a malicious artifact, the connection is
+  allowed, because the host is allowed. Lockfiles, dependency scanning, and npm's `--before` option address that case. A
+  profile can add `--before` to every install so that packages published in the last week are skipped. The shipped npm
+  profile does not, so the fence is opt-in.
+- It runs on Linux only for now. The design rests on unprivileged user namespaces and bubblewrap. An alternate backend
+  for macOS is under development. Windows is not planned.
+- A policy is as narrow as its files. A profile that allows every environment variable forwards the whole environment,
+  and a policy that mounts `$HOME` read-write hands over the home directory. The tooling makes the narrow case
+  convenient and does not prevent the wide one.
+
+The full statement of scope is in [Threat model](/docs/concepts/threat-model), which is worth reading before relying on
+pshield for anything that matters.
+
+## Where to go next
+
+- [Installation](/docs/install): install from a package or from source, and hook the tools into the shell.
+- [Quickstart](/docs/quickstart): run npm in a project, read the decision log, and widen the policy for that project.
+- [Workspaces](/docs/concepts/workspaces): why a project config needs registration, and how it modifies a profile.
+- [Profiles](/docs/concepts/profiles): the per-tool baseline, and how pshield finds it.

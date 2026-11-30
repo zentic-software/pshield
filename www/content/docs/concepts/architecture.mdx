@@ -1,0 +1,69 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Architecture"
+description: "The processes that make up pshield, what each one does during a run, and the sockets that connect them."
+---
+
+pshield is three binaries and the bubblewrap sandbox they build. `pshield` resolves the policy and starts the sandbox,
+`pshield-bridge` relays the tool's connections out of it, and `pshield-service` decides each connection on the host. All
+three run as the invoking user, with no setuid bit and no privileged daemon.
+
+<Architecture />
+
+## Which processes take part in a run?
+
+| Process           | Where it runs                  | Lifetime                     | Job                                                                   |
+| ----------------- | ------------------------------ | ---------------------------- | --------------------------------------------------------------------- |
+| `pshield`         | Host, as the user              | One per command              | Resolves the policy, writes the run files, starts and watches `bwrap` |
+| `bwrap`           | Host, building the sandbox     | One per command              | Creates the namespaces and mounts, then starts the bridge inside them |
+| `pshield-bridge`  | Inside the sandbox             | One per command              | Serves as the tool's proxy and starts the tool as its child           |
+| `pshield-service` | Host, systemd `--user` service | Always running               | Checks each connection, connects or refuses, and logs the decision    |
+| `xdg-dbus-proxy`  | Host                           | One per command, when needed | Filters D-Bus for a policy with a `dbus:` section (GUI apps)          |
+
+`pshield` is the command the shell hooks put in front of each tool, so `npm install` runs `pshield run npm install`.
+`pshield-service` is the only long-lived process, and it serves every run on the machine for that user.
+
+## What happens during one run?
+
+1. Merge. `pshield` loads the tool's profile and the profiles it includes, applies the config of the registered
+   workspace that contains the working directory, if any, with the files that config includes, and adds the site-wide
+   mounts. It also checks that the tool may start in the working directory. Root lists those directories in
+   `/etc/pshield/config.yaml`.
+2. Prepare. It creates a secret token for the run and writes the run files to `$XDG_RUNTIME_DIR/pshield/tokens/`: a
+   lease naming the processes of the run, the resolved network allow list, and the token itself. No sandbox can mount
+   that directory. Approved [command hooks](/docs/guides/hooks) run before the sandbox starts.
+3. Sandbox. `pshield` starts `bwrap` with new network, PID, UTS, and IPC namespaces, the mounts and variables the policy
+   grants, and the token on an inherited pipe. Inside, `pshield-bridge` reads the token, opens a proxy port on the
+   sandbox loopback, and starts the tool, whose proxy variables point at that port.
+4. Enforce. The tool's connections go to the bridge, which forwards each one over `proxy.sock` with the token attached.
+   `pshield-service` looks the token up, checks the target against the run's allow list, connects or refuses, and writes
+   an `ALLOWED` or `BLOCKED` line to the journal.
+5. End. The run ends when every process in the sandbox has exited, not when `bwrap` does. `pshield` removes the run
+   files, the lease last, and then runs any post hooks.
+
+The token is valid only while its lease names a live `pshield`. If `pshield` is killed before it can clean up,
+`pshield-service` notices within half a second, kills the sandbox's processes, and logs a `REVOKED` record.
+
+## Which sockets cross the boundary?
+
+The sandbox has its own network namespace with no route out, so every channel to the host is a unix socket mounted into
+it. A unix socket is a file, so it crosses the namespace boundary that stops TCP.
+
+| Socket                 | Mounted                       | Carries                                                       |
+| ---------------------- | ----------------------------- | ------------------------------------------------------------- |
+| `proxy.sock`           | In every run with a bridge    | Outbound TCP, each request carrying the run's token           |
+| `udp.sock`             | In every run with a bridge    | Outbound UDP for SOCKS5 clients, under the same token         |
+| `sandbox_to_host.sock` | Only when the run forwards it | Connections from the host to a port the tool listens on       |
+| `host_to_sandbox.sock` | Only when the run forwards it | Connections from the tool to a host port the policy names     |
+| Filtered D-Bus socket  | Only with a `dbus:` section   | D-Bus messages, filtered by `xdg-dbus-proxy` on the host side |
+
+`pshield-service` also listens on `log.sock`, which no sandbox mounts. `pshield` streams debug traces and D-Bus records
+through it into the journal.
+
+## Where to go next
+
+- [Default-deny](/docs/concepts/default-deny): what each layer of the sandbox starts from, and what the policy adds.
+- [Threat model](/docs/concepts/threat-model): the trust boundaries this layout depends on.
+- [Loopback forwarding](/docs/guides/port-forwarding): the two forwarding sockets in detail.
+- [Command line](/docs/reference/cli): the flags of `pshield`, `pshield-service`, and `pshield-bridge`.

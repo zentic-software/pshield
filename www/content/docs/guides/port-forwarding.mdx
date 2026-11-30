@@ -1,0 +1,155 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Loopback forwarding"
+description: "Bridging TCP ports across the sandbox network namespace in either direction, and why it is safe."
+---
+
+Loopback forwarding connects a named TCP port inside the sandbox to the same port on the host. `--unshare-net` gives the
+sandbox its own loopback, so `127.0.0.1:3000` inside the sandbox and `127.0.0.1:3000` on the host are different
+addresses: a host browser cannot reach a sandboxed dev server, and a sandboxed test suite cannot reach a host database.
+
+pshield bridges each named port through a unix socket, the same way it carries outbound connections. A unix socket is a
+filesystem object, so it crosses the network namespace boundary that stops a TCP connection. Two pshield components sit
+at its ends: `pshield-service`, the user service on the host that enforces policy, and `pshield-bridge`, a relay that
+pshield starts inside every sandbox.
+
+<Forwarding />
+
+The ports to forward are listed in the tool's policy, either in its profile (the per-tool YAML file in `/etc/pshield/`)
+or in a project's workspace config (described below). The two directions are asymmetric, and each has its own list,
+chosen by which side listens:
+
+| Field                     | Who listens           | Who connects          | Typical use           |
+| ------------------------- | --------------------- | --------------------- | --------------------- |
+| `forward_sandbox_to_host` | The sandboxed tool    | Something on the host | Browser → dev server  |
+| `forward_host_to_sandbox` | A service on the host | The sandboxed tool    | Test suite → database |
+
+A port may appear in only one of the two lists, because both directions listen on the same in-sandbox address. Declaring
+a port in both is an error when the policy loads, checked in the profile and again after the workspace config is
+applied.
+
+## Where should ports be declared?
+
+Ports belong in the workspace config of the project that uses them. A workspace config is `.pshield/config.yaml` in a
+project root, committed with the code, and pshield applies it to every tool run inside the project once root has
+registered the directory. The same list in a tool profile forwards the port for every project on the machine, including
+those that run no server.
+
+```bash
+cd ~/projects/myapp
+sudo pshield workspace add
+```
+
+```yaml
+# ~/projects/myapp/.pshield/config.yaml
+append:
+  forward_sandbox_to_host: [3000]
+  forward_host_to_sandbox: [5432]
+```
+
+`append:` adds these ports to the profile's lists. Its counterpart, `overwrite:`, replaces a profile's list instead.
+Within one project, usually a single command runs the server. A `commands:` rule applies its settings only when the
+command line matches its `match:` pattern, so the port is forwarded for that invocation alone, and `make test` or
+`npm install` in the same tree gets no listener:
+
+```yaml
+# ~/projects/myapp/.pshield/config.yaml
+commands:
+  - match: "npm run dev **"
+    append:
+      forward_sandbox_to_host: [3000]
+```
+
+[Workspaces](/docs/concepts/workspaces) covers the trust model that lets a project file grant ports, and
+[command rules](/docs/concepts/workspaces#how-do-command-rules-scope-an-override) cover the pattern syntax.
+
+## Sandbox listens: `forward_sandbox_to_host`
+
+```yaml
+forward_sandbox_to_host: [3000, 3100]
+```
+
+When a run starts, the `pshield` launcher on the host writes a registration file listing the run's forwarded ports into
+`$XDG_RUNTIME_DIR/pshield/tokens/`, a directory that no sandbox can see. `pshield-service` polls that directory every
+500 ms and starts or stops host listeners as runs begin and end. A freshly started dev server can therefore take up to
+half a second to become reachable, so a connection that fails immediately after launch is worth one retry before
+investigating.
+
+On each inbound connection the service writes `PORT <n>\n` to the socket. The bridge reads the header, dials that port
+inside the sandbox, and relays bytes in both directions.
+
+## Host listens: `forward_host_to_sandbox`
+
+```yaml
+forward_host_to_sandbox: [5432, 6379]
+```
+
+Inside the sandbox, `localhost:5432` works unchanged, so neither the tool nor the database needs reconfiguring. A
+`DATABASE_URL` of `postgres://localhost:5432/mydb` is correct on both sides. Forwarded through `environment.allow`, it
+leaves the test suite unaware of the sandbox.
+
+<Callout kind="security" title="The allow list is enforced on the host side">
+  `pshield-service` checks every inbound port against the tool's `forward_host_to_sandbox` list before dialling. The
+  `PORT` header is a request and the service makes the decision, so a sandbox that sends a different header still
+  cannot reach an arbitrary host port.
+</Callout>
+
+## Why does forwarding not widen the attack surface?
+
+The registration files that tell `pshield-service` what to permit live in `$XDG_RUNTIME_DIR/pshield/tokens/`, which is
+never bind-mounted into a sandbox. Only the `pshield` launcher on the host writes them, and without a registration file
+the service opens no host listener and accepts nothing on a forwarding socket for that run, so a sandboxed process has
+nothing to connect to.
+
+Four sockets lead out of the sandbox, and each validates independently. The two forwarding sockets are mounted only for
+a run that forwards ports:
+
+- `proxy.sock`, the outbound proxy socket, requires the secret per-run token that the bridge attaches to each request as
+  `X-Pshield-Token`, and a valid token resolves only to the policy of the run it was created for.
+- `udp.sock`, which carries UDP for SOCKS5 clients, requires the same token when the bridge opens each association.
+- `sandbox_to_host.sock` carries traffic inward only. The bridge listens and dials into the sandbox, and no outward path
+  runs through it.
+- `host_to_sandbox.sock` is port-checked on every connection, as described above.
+
+## Restrictions
+
+Six rules bound what forwarding does. The three about sharing a host port apply to `forward_sandbox_to_host`, the only
+direction that opens a listener on the host:
+
+- Only unprivileged ports, 1024 to 65535, are accepted. A lower port is a load-time error.
+- Forwarded ports are not inherited through `include:`, the profile field that combines other profiles' permissions.
+  Forwarding is a deployment decision, so a profile that includes npm does not gain npm's dev-server port.
+- One run holds a given host port. When two runs forward the same port, the one that started first gets it. The later
+  run prints a warning naming the earlier run and goes without that port, even after the earlier run ends.
+- A port held by a process other than pshield is skipped. The run prints a warning, `pshield-service` logs the conflict,
+  and the run carries on without that port.
+- Ports are never handed over. A port that a run did not get at its start stays unforwarded for that run, because a
+  handover would let a sandbox take the port whenever the process or run holding it restarts.
+- Under `share: [net]`, a workspace setting that runs the tool in the host's network namespace, forwarding is skipped
+  with a warning on stderr. The sandbox's `127.0.0.1` is then the host's loopback, so the relay would be redundant.
+
+## Troubleshooting
+
+### Connection refused from the host
+
+Confirm the tool is listening inside the sandbox and bound `127.0.0.1`, not a specific external interface. Then allow up
+to 500 ms for the registration scan.
+
+### `Failed name lookup - disconnected path` in the journal
+
+This is AppArmor on Ubuntu 24.04 and later. The kernel's default `unprivileged_userns` profile confines the service, and
+under it the service cannot resolve the bind-mounted socket. Install the AppArmor profile that ships with the packages,
+as described in [Installation](/docs/install#apparmor-on-ubuntu-2404-and-later).
+
+### Port is in both lists
+
+This is the mutual-exclusion error. Check both the profile and the workspace config, because the collision may appear
+only after the workspace override is applied.
+
+## Where to go next
+
+- [Workspaces](/docs/concepts/workspaces): registering a project so its config can declare ports.
+- [Profile schema](/docs/reference/profile-schema): the forwarding fields and their validation.
+- [Default-deny](/docs/concepts/default-deny#forbidden-destinations): why the proxy never dials host loopback, and
+  forwarding is the only route to it.

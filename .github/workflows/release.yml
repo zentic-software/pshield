@@ -1,0 +1,152 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# GitHub Release for a version tag: builds the tagged source with `make dist` and publishes the artifacts.
+#
+# The official downloads, with their checksums, are on https://pshield.zenticsoftware.com/download/ and come from
+# Zentic's own release build. This workflow is an independent build of the same tag from this repository's public
+# source. Its files are not byte-identical to the official ones: the binaries embed the commit hash, and this
+# repository's commits are mirror copies with their own hashes.
+#
+# Supply chain: no marketplace actions. The repository is cloned with plain git, and Go and Zig are downloaded from
+# go.dev and ziglang.org and checked against the pinned SHA-256 before use. The pins match the official build; bump
+# each VERSION/SHA256 pair together.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26.4"
+  GO_SHA256: "1153d3d50e0ac764b447adfe05c2bcf08e889d42a02e0fe0259bd47f6733ad7f"
+  ZIG_VERSION: "0.17.0"
+  ZIG_SHA256: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    # Creating the release needs write. A run step cannot hand files to another job without a marketplace action (the
+    # artifact store is reachable only from actions), so the build and the release share this job and its grant.
+    permissions:
+      contents: write
+    steps:
+      # The Makefile pastes VERSION into shell commands, so only the project's tag scheme may reach it.
+      - name: Check the tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          re='^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
+          [[ "$TAG" =~ $re ]] || { echo "not a release tag (vX.Y.Z or vX.Y.Z-rc.N): $TAG" >&2; exit 1; }
+
+      - name: Install build dependencies
+        run: |
+          set -eux
+          sudo apt-get update
+          # bubblewrap only so the sandbox unit test runs instead of skipping.
+          sudo apt-get install -y --no-install-recommends \
+            git curl ca-certificates build-essential dpkg-dev jq bubblewrap xz-utils
+
+      - name: Install Go (pinned, checksum-verified)
+        run: |
+          set -eux
+          TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
+          curl -fsSLO "https://go.dev/dl/${TARBALL}"
+          echo "${GO_SHA256}  ${TARBALL}" | sha256sum -c -
+          mkdir -p "${HOME}/.local"
+          tar -C "${HOME}/.local" -xzf "${TARBALL}"
+          echo "${HOME}/.local/go/bin" >> "$GITHUB_PATH"
+
+      - name: Install Zig (pinned, checksum-verified)
+        run: |
+          set -eux
+          TARBALL="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          curl -fsSLO "https://ziglang.org/download/${ZIG_VERSION}/${TARBALL}"
+          echo "${ZIG_SHA256}  ${TARBALL}" | sha256sum -c -
+          mkdir -p "${HOME}/.local/zig"
+          tar -C "${HOME}/.local/zig" --strip-components=1 -xJf "${TARBALL}"
+          echo "${HOME}/.local/zig" >> "$GITHUB_PATH"
+
+      - name: Clone the tag
+        env:
+          TAG: ${{ github.ref_name }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          # The job's own token, so the clone works whether the repository is public or private. It reaches git as
+          # an HTTP header through git's environment configuration: never in the URL, the command line, or .git/config.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${SERVER}/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git clone --depth 1 --branch "$TAG" "$REPO.git" src
+          echo "building $(git -C src rev-parse HEAD)"
+
+      - name: Unit tests (race)
+        working-directory: src
+        run: make test
+
+      - name: Build release artifacts
+        working-directory: src
+        env:
+          TAG: ${{ github.ref_name }}
+          # The .deb Maintainer field. The source holds no address, so make reads it from this secret.
+          MAINTAINER: ${{ secrets.DEB_MAINTAINER }}
+        run: |
+          set -eu
+          [ -n "${MAINTAINER:-}" ] || { echo "the DEB_MAINTAINER secret is not set" >&2; exit 1; }
+          set -x
+          make dist VERSION="$TAG"
+          ls -l dist
+
+      - name: Publish GitHub release
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          API="https://api.github.com/repos/${REPO}"
+          auth=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json"
+                -H "X-GitHub-Api-Version: 2022-11-28")
+
+          # A pre-release (a tag with a -, such as v1.0.0-rc.1) is never on the website, so its notes cannot point there.
+          body="$(jq -n --arg tag "$TAG" '($tag | test("-")) as $pre | {
+            tag_name: $tag,
+            name: $tag,
+            draft: false,
+            prerelease: $pre,
+            body: (if $pre then
+              "\($tag) is a release candidate, for testing before the release. The website offers stable releases only: https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. Check them against the SHA256SUMS attached here."
+            else
+              "Official downloads and checksums for \($tag): https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. They are an independent build of the same source, not copies of the official downloads, so their checksums differ: the binaries embed the commit hash, and this repository is a mirror with its own commit hashes. Check them against the SHA256SUMS attached here."
+            end)
+          }')"
+          # A re-run finds the release it created before and only uploads what is missing.
+          id="$(curl -fsS "${auth[@]}" "${API}/releases/tags/${TAG}" | jq -r '.id // empty' || true)"
+          if [ -z "$id" ]; then
+            id="$(curl -fsS -X POST "${auth[@]}" "${API}/releases" -d "$body" | jq -r '.id')"
+          fi
+          [ -n "$id" ] && [ "$id" != null ] || { echo "no release id" >&2; exit 1; }
+          have="$(curl -fsS "${auth[@]}" "${API}/releases/${id}/assets?per_page=100" | jq -r '.[].name')"
+
+          for asset in dist/*.deb dist/*.tar.gz dist/SHA256SUMS; do
+            name="$(basename "$asset")"
+            if printf '%s\n' "$have" | grep -qxF "$name"; then
+              echo "already attached: $name"
+              continue
+            fi
+            echo "uploading $name"
+            curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/octet-stream" \
+              --data-binary "@${asset}" \
+              "https://uploads.github.com/repos/${REPO}/releases/${id}/assets?name=${name}" >/dev/null
+          done
+          echo "published $TAG"

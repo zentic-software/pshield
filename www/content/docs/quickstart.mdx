@@ -1,0 +1,147 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Quickstart"
+description:
+  "Allow a project directory, run npm in it, confirm the isolation holds, and widen the policy for that project alone."
+---
+
+This walk-through sandboxes `npm` in one project and produces one `ALLOWED` and one `BLOCKED` network decision in the
+journal. It assumes that pshield and its shell hooks are installed, so that `npm` runs as `pshield run npm`, and that
+`pshield-service`, the host process that checks each connection, is running. If not, start with
+[Installation](/docs/install).
+
+Two kinds of configuration define what npm may use. The npm profile, a default that pshield ships, lists what npm needs
+in any project. The project's workspace config, `.pshield/config.yaml`, adds what one project needs. Step 5 creates one.
+
+## 1. Allow the project directory
+
+```bash
+sudo pshield pwd allow ~/projects
+mkdir -p ~/projects/scratch && cd ~/projects/scratch
+```
+
+npm's profile mounts the working directory read-write, so started in `~` it would hand over the whole home directory.
+pshield therefore starts such a tool only in a directory that root has allowed, listed under `pwd.allow` in
+`/etc/pshield/config.yaml`. Nothing is allowed by default, and one entry covers every subdirectory. Elsewhere the launch
+stops with:
+
+```text
+pshield: $PWD "/home/you" is not under any allowed path
+  run: sudo pshield pwd allow
+```
+
+## 2. Watch the service
+
+In a second terminal, follow the journal. Every network decision appears here.
+
+```bash
+journalctl --user -u pshield-service -f
+```
+
+## 3. Run the tool
+
+```bash
+npm install react
+```
+
+The install succeeds, and the journal shows:
+
+```
+ALLOWED tool=npm run=a1b2c3d4 host=registry.npmjs.org:443 proto=tcp rule="tcp://*.npmjs.org:443" route=direct peer=104.16.24.34:443 profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:23:01Z
+```
+
+`registry.npmjs.org:443` matches the `tcp://*.npmjs.org:443` entry in the npm profile's list of allowed hosts, and
+`rule=` names that entry. `route=direct` means pshield connected directly, because no corporate upstream proxy is set in
+`/etc/pshield/config.yaml`, so `peer=` records the address it connected to.
+
+## 4. Confirm the boundary
+
+Each of these commands fails in a different layer. They run through `pshield run` directly, so the arguments reach npm
+unambiguously. `npm exec -c` runs a shell command inside npm's sandbox, the way an install script would:
+
+```bash
+# Filesystem: the path was never mounted, so it does not exist
+pshield run npm exec -c 'cat ~/.ssh/id_rsa'
+#   cat: /home/you/.ssh/id_rsa: No such file or directory
+
+# Environment: the sandbox starts with no variables, and the profile does not pass this one in
+AWS_SECRET_ACCESS_KEY=example-secret pshield run npm exec -c 'printenv AWS_SECRET_ACCESS_KEY'
+#   (prints nothing, exits non-zero)
+
+# Network: the host is not in the allow list
+pshield run npm exec -c 'curl -sS https://example.com'
+#   curl: (56) CONNECT tunnel failed, response 403
+```
+
+Write `-c` and the quotes: `npm exec -- cat` would look for an npm package named `cat`, download it from the registry,
+and run that instead.
+
+Only the third produces a journal line:
+
+```
+BLOCKED tool=npm run=a1b2c3d4 host=example.com:443 detail=not_in_allowlist proto=tcp profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:24:17Z
+```
+
+The filesystem and environment denials leave no record because pshield made no decision. The path and the variable were
+never present in the sandbox, so there was nothing to refuse.
+
+## 5. Widen the policy for this project
+
+Suppose this project needs `example.com`, the host refused in step 4. The host belongs in the project's workspace
+config, because other projects that use npm do not need it. Create the file:
+
+```yaml
+# ~/projects/scratch/.pshield/config.yaml
+append:
+  network:
+    allow:
+      - "tcp://example.com:443"
+```
+
+`network.allow` is the list of hosts and ports a tool may connect to, the same list the npm profile holds. Entries under
+`append:` are added to the profile's lists for every tool run in this project.
+
+pshield ignores the file until root registers the directory as a workspace. Without that step, a package's install
+script could write the file and grant itself a host. Registration prints the file for review first:
+
+```bash
+sudo pshield workspace add
+```
+
+The `curl` from step 4 now succeeds, without a reload. Its `ALLOWED` line shows `rule="tcp://example.com:443"` and the
+same `profile=` as before, because the workspace modifies the profile's list and does not replace the profile. From now
+on `.pshield/` is read-only inside every sandbox, so edit it from a shell outside one.
+
+For a host that every project needs, edit the profile instead. Copy the shipped profile from
+`/usr/share/pshield/npm.yaml` to `/etc/pshield/npm.yaml` and edit the copy, because an upgrade replaces the shipped
+file. The log's `profile=` field then shows the copy. See [Profiles](/docs/concepts/profiles#how-is-a-profile-resolved).
+
+## 6. Record what a tool touches
+
+Debug mode records the files, variables, and processes a tool uses, which makes it the fastest way to find the paths a
+new tool needs mounted:
+
+```bash
+PSHIELD_DEBUG=1 npm install react
+```
+
+pshield injects `libpshield-trace.so` with `LD_PRELOAD`. It intercepts environment reads, file opens, directory
+creation, and process launches (`execve`, `execvp`, `posix_spawn`) in the tool and every child process. Lines stream to
+the journal, and a summary prints to stderr when the command exits:
+
+```
+DEBUG tool=npm run=a1b2c3d4 msg=4711 getenv("npm_config_registry") = nil ts=2026-10-01T10:26:02Z
+DEBUG tool=npm run=a1b2c3d4 msg=4711 openat(AT_FDCWD, "/home/you/.npmrc", O_RDONLY) = -1 ENOENT ts=2026-10-01T10:26:02Z
+```
+
+A failed `openat` on a path the tool needs is a mount to add, in the workspace config if only this project needs it.
+[Debug mode](/docs/guides/debug-mode) explains the summary and maps each kind of failure to the entry that fixes it.
+
+## Where to go next
+
+- [Workspaces](/docs/concepts/workspaces): registration, nesting, and per-command rules.
+- [Workspace config](/docs/reference/workspace-config): every field a project can set.
+- [Debug mode](/docs/guides/debug-mode): find and fix what a profile or workspace config is missing.
+- [Package managers](/docs/guides/npm): holding back newly published packages, and mounting package caches.
+- [Threat model](/docs/concepts/threat-model): what pshield does and does not protect against.

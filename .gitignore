@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+build/
+dist/
+*.test
+*.out
+CLAUDE.local.md
+.env
+.env.local
+.env.*
+
+# Local scratch space
+tmp/
+
+# Global installs made inside a sandbox (npm -g, go install, pip --user, ...)
+.pshield-local/

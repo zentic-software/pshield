@@ -1,0 +1,385 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Workspace config"
+description: "Every field of a workspace's .pshield/config.yaml, how each merges into the tool profile, and its validation rules."
+---
+
+A workspace config is a YAML file, `.pshield/config.yaml`, committed at the root of a project. It changes the sandbox
+policy for every tool run started inside that project directory. Each tool's machine-wide policy comes from its profile
+(see [Profile schema](/docs/reference/profile-schema)), and the workspace config adds entries to the profile's lists or
+replaces them for this one project.
+
+pshield reads the file only after root has registered the directory as a workspace with `sudo pshield workspace add`,
+because a tool running in the project could otherwise write its own config. [Workspaces](/docs/concepts/workspaces)
+explains registration. The commented reference block at the top of `.pshield/config.yaml` in the pshield repository
+lists the same options as this page.
+
+## Loading
+
+The file is `config.yaml` or `config.yml`, and having both is an error. The schema is strict: an unknown key at any
+depth fails the load, because a misspelled key under `overwrite:` would otherwise leave a list unnarrowed without
+notice.
+
+| Key         | Content                                                                       |
+| ----------- | ----------------------------------------------------------------------------- |
+| `include`   | Further files in `.pshield/` that load as part of this one                    |
+| `append`    | Entries added to the profile's lists                                          |
+| `overwrite` | Lists that replace the profile's lists                                        |
+| `commands`  | Rules that change the policy, or run host commands, for one command line only |
+| `actions`   | Named scripts that a sandboxed tool may ask to run on the host                |
+
+Every key is optional.
+
+## `append` and `overwrite`
+
+These two sections hold the project's changes to the policy, and they apply to every tool run in the workspace.
+`append:` adds its entries to the profile's list of the same name, without duplicates. `overwrite:` replaces the
+profile's list with its own.
+
+```yaml
+append:
+  network:
+    allow:
+      - "tcp://staging.internal.example:443"
+      - "tcp://proxy.internal.example:7777"
+  filesystem:
+    rw: ["{project_root}/.cache/build"]
+  environment:
+    allow: [APP_*]
+    env_file: "{project_root}/.pshield/dev.env"
+  forward_sandbox_to_host: [3000]
+
+overwrite:
+  forward_host_to_sandbox: [5432]
+```
+
+Here every tool in the project may also reach two internal hosts, gets a writable build cache and the `APP_*` variables,
+and has its port 3000 relayed to the host. The profile's own list of host ports reachable from the sandbox is replaced
+by port 5432 alone.
+
+A field may appear in one of the two sections only. The same field in both is a load error.
+
+Under `overwrite:`, an explicit empty value clears the profile's value: `proxy_tools: []` turns off the profile's
+[proxy tools](/docs/reference/profile-schema#proxy_tools), `share: []` restores the isolation the profile lifted,
+`network: {allow: []}` blocks all network access, and `environment.overwrite: {}` drops the profile's fixed values. A
+field left out, or given no value, keeps the profile's value. An empty list counts as present, so the same field under
+`append:` is still a conflict.
+
+## Permitted fields
+
+| Field                                    | `append`          | `overwrite` |
+| ---------------------------------------- | ----------------- | ----------- |
+| `network.allow`                          | yes               | yes         |
+| `network.keep_proxy_env_on_share_net`    | rejected (scalar) | yes         |
+| `filesystem.{rw,ro,dev_bind}`            | yes               | yes         |
+| `environment.{allow,overwrite,env_file}` | yes               | yes         |
+| `forward_sandbox_to_host`                | yes               | yes         |
+| `forward_host_to_sandbox`                | yes               | yes         |
+| `share`                                  | yes               | yes         |
+| `proxy_tools`                            | yes               | yes         |
+| `dbus`                                   | lists unioned     | whole       |
+| `actions`                                | yes               | yes         |
+
+Each field that a profile also has takes the syntax of the profile field of the same name, documented in
+[Profile schema](/docs/reference/profile-schema). Every field except `environment.env_file`, `actions`, `share: [net]`,
+and `share: [pid]` can also be set in a tool profile, so a workspace setting is a more specific statement about one
+project than the profile can make.
+
+`keep_proxy_env_on_share_net` is a boolean, and a union of booleans has no useful meaning, so it is valid only under
+`overwrite:`. Under `append:` it is a load error naming the field.
+
+## `network`
+
+`network.allow` entries use the profile syntax, `tcp://HOST:PORTS` or `udp://HOST:PORTS` (see
+[Allow entry syntax](/docs/reference/profile-schema#allow-entry-syntax)). An invalid entry fails the load with its
+position, such as `append.network.allow[0]`. A host on a non-standard port names that port in its entry, as
+`proxy.internal.example:7777` does above.
+
+## `filesystem`
+
+`filesystem.{rw,ro,dev_bind}` add host paths to mount into the sandbox, read-write, read-only, or as device nodes. They
+take the profile's `$VAR`, `~/`, and glob expansion, and the profile's `{host, sandbox}` form, which mounts a host path
+at a different sandbox path. `filesystem.rw` also accepts
+[`file: true` and `initial:`](/docs/reference/profile-schema#files-under-rw), and `filesystem.ro` accepts
+[content mounts](/docs/reference/profile-schema#content-mounts).
+
+`{project_root}` stands for the absolute workspace root, on both the host and the sandbox side of an entry. pshield
+substitutes it before environment expansion, so a committed file works at any checkout path. It may lead outside the
+project, for example to a git submodule's repository data in the parent checkout:
+
+```yaml
+append:
+  filesystem:
+    rw:
+      - "{project_root}/../.git/modules/myapp"
+```
+
+`{project_root}` also works in `environment.overwrite` values, and `{project_root|$PWD}` means the same as
+`{project_root}` here. A tool profile may use both tokens too (see
+[Project paths](/docs/reference/profile-schema#project-paths)). `/etc/pshield/config.yaml` may not, because it has no
+project.
+
+A mount whose path stays inside the project is opened from the root without following symlinks, because every sandbox of
+the project can write there and a planted link must not choose what a later run mounts. pshield refuses to start when it
+finds one. A path that leaves the project, such as the submodule's gitdir above, is resolved as before.
+
+Two checks bound workspace mounts:
+
+- Workspace mounts merge into the profile's lists before pshield checks them against
+  [`pwd.deny`](/docs/reference/config-yaml#pwd), the site-wide list of directories that must never be mounted, so a
+  workspace cannot mount a denied directory. The check runs on the path actually mounted, after `..` segments collapse,
+  globs expand, and symlinks resolve, so a `{project_root}/..` entry that lands on a denied directory is refused.
+- An entry that targets the workspace's own `<root>/.pshield` is a load error, because that directory must stay
+  read-only.
+
+`pshield workspace mount add|remove ro|rw PATH...` edits the top-level `append.filesystem` lists without root (see
+[Command line](/docs/reference/cli)).
+
+## `environment`
+
+The sandbox starts with no environment variables. `environment.allow` passes host variables whose names match its globs,
+and `environment.overwrite` sets fixed values, both with the profile's syntax. `env_file` names one or more dotenv
+files, whose lines feed both fields:
+
+| Line        | Effect                                                    |
+| ----------- | --------------------------------------------------------- |
+| `KEY=VALUE` | Sets a fixed value, as `overwrite` does                   |
+| `KEY`       | Passes the host's value through, as `allow` does          |
+| `APP_*`     | Passes every host variable matching a scoped glob through |
+
+```yaml
+append:
+  environment:
+    env_file:
+      - "{project_root}/.pshield/dev.env"
+      - "{project_root}/.pshield/local.env" # a later file wins on a key
+    overwrite:
+      AGENT_DIR: '{{ env "XDG_RUNTIME_DIR" }}/agent/state'
+```
+
+Inline `overwrite` values are templates, as in a profile, so `{{ env "NAME" }}` builds a value from the host environment
+that is correct for every user's uid. An unset variable is a launch error. Dotenv values are literal: pshield neither
+renders templates in them nor interpolates `${VAR}`, and it passes a `${VAR}` line as written with a warning. A value
+that needs the host environment belongs under `overwrite:` with `{{ env }}`.
+
+### Merge order
+
+- Under `append:`, the allow list unions with the profile's, and on an `overwrite` key that both set, the workspace
+  value wins. A profile's `include:` resolves the same conflict in favour of the including profile.
+- Under `overwrite:`, the workspace's allow list and value map each replace the profile's.
+- Within one section, an inline `overwrite` value beats an `env_file` value for the same key.
+- `env_file` entries keep their order, so a later file wins on a key.
+
+### Guards
+
+- A bare `*` is rejected. Inline it is a load error, and in a dotenv file the line is skipped with a warning, so a
+  workspace cannot forward the whole host environment.
+- An `env_file` must resolve, after symlinks, under a `filesystem.rw` or `ro` mount of the run (`dev_bind` excluded),
+  because the file is meaningful only if the sandbox can see it. Otherwise pshield skips it with a warning. A relative
+  path resolves against the workspace root.
+- Every `env_file` problem is non-fatal: a path outside the mounts, a missing file, a symlink that escapes the mounts,
+  or a malformed line skips the file or the line, and the run proceeds.
+- `PSHIELD` may not be set, because pshield sets it to `1` in every sandbox.
+
+A file under an `rw` mount is writable by the tool at rest. Keep env files under a `ro:` mount or inside
+`<root>/.pshield/`, which is read-only during every run.
+
+Project environment does not widen the boundary. An `overwrite` value changes only the sandboxed process's own
+environment, which the tool controls anyway, and cannot widen network, filesystem, forwarding, or namespaces. `allow`
+and `{{ env "NAME" }}` can disclose host variables, each one named or matched explicitly, which carries no more risk
+than `network.allow`, and both sit behind the same registration.
+
+## `forward_sandbox_to_host` and `forward_host_to_sandbox`
+
+Ports to relay between the host's loopback and the sandbox's own loopback, which are separate because the sandbox has
+its own network namespace. `forward_sandbox_to_host` exposes a port the tool listens on, and `forward_host_to_sandbox`
+exposes a host service to the tool. Ports are 1024 to 65535. A port may not appear in both lists after the workspace and
+any command rule are applied. See [Loopback forwarding](/docs/guides/port-forwarding).
+
+## `dbus`
+
+`dbus` lists the D-Bus services the tool may reach through a filtering proxy, with the profile's
+[`dbus:`](/docs/reference/profile-schema#dbus) syntax. Under `append:`, each bus's `talk`, `see`, and `call` lists union
+into the profile's, and a bus the profile lacks is added. Under `overwrite:`, the section replaces the profile's D-Bus
+policy as a whole, because it becomes one `xdg-dbus-proxy` filter, so `dbus: {}` mounts no bus at all.
+
+```yaml
+commands:
+  - match: "npm login **"
+    append:
+      dbus:
+        session:
+          talk: [org.freedesktop.portal.Desktop] # xdg-open and gio open URLs in the host's browser
+```
+
+The example grants the portal to one command line only, through a [command rule](#commands).
+
+<Callout kind="security" title="Some D-Bus names run commands on the host">
+  A service manager such as `org.freedesktop.systemd1` starts processes outside the sandbox, so granting it is as broad
+  as a writable `$HOME`. Grant the portals a tool needs (`org.freedesktop.portal.*`), and prefer a command rule to a
+  workspace-wide grant.
+</Callout>
+
+## `share`
+
+`share` lists Linux namespaces that the sandbox keeps in common with the host, where pshield would otherwise create new
+ones. It accepts the profile's values, `uts` and `ipc`, plus `net` and `pid`, which only a workspace may set.
+
+### `net`
+
+```yaml
+overwrite:
+  share: [net]
+```
+
+`share: [net]` runs the tool in the host network namespace, which disables network enforcement for those runs. Normally
+a relay inside the sandbox, `pshield-bridge`, serves as the tool's proxy and passes every connection through a unix
+socket, `proxy.sock`, to `pshield-service` on the host for checking. With `share: [net]`, pshield launches no bridge,
+mounts no `proxy.sock`, injects no proxy variables, skips both forwarding lists, and prints a warning to stderr.
+Filesystem and environment isolation still apply, and the profile's `network.allow` does not.
+
+It serves tools that cannot work any other way, such as one configured with its own upstream proxy that it cannot chain
+through the bridge. A non-standard port is not such a case, because an entry like `tcp://proxy.example.com:7777` allows
+it.
+
+`keep_proxy_env_on_share_net` restores the audit trail for tools that honour proxy variables:
+
+```yaml
+overwrite:
+  share: [net]
+  network:
+    keep_proxy_env_on_share_net: true
+```
+
+pshield then launches the bridge and injects the proxy variables despite the shared namespace, so npm, pip, and curl
+still connect through `pshield-service` and appear in the log. A client that ignores the variables, such as
+`curl -x other-proxy` or a raw socket, reaches the network directly. The bridge now binds the host's loopback, so
+pshield gives it a free ephemeral port in place of the default to avoid collisions.
+
+The field is also valid in a tool profile, and `include:` combines it with a logical OR. In a profile it has no effect
+until a workspace shares the network namespace.
+
+### `pid`
+
+```yaml
+commands:
+  - match: "jetbrains **"
+    append:
+      share: [pid]
+```
+
+`share: [pid]` lets the sandbox see and signal every process the user runs, and pshield prints a warning. The example
+grants it to one command line through a [command rule](#commands). On most systems the sandbox can also read those
+processes' files through `/proc/<pid>/root` and their environment variables, which hold secrets such as tokens. Ubuntu
+blocks those two for sandboxes by default, but the sandbox can still read every process's command line, including other
+sandboxes' tokens, and use their network access.
+
+An IDE needs it only to attach a debugger to a process started outside the IDE. Debugging and profiling what the IDE
+starts itself work without it, so scope the grant to the one command with a rule.
+
+## `include`
+
+`include:` splits the workspace config across several files. It lists further files from the same `.pshield/` directory,
+for example to keep command rules apart from the workspace-wide settings:
+
+```yaml
+# .pshield/config.yaml
+include: [network.yaml, commands.yaml]
+
+append:
+  filesystem:
+    rw: ["{project_root}/../.git/modules/myapp"]
+```
+
+```yaml
+# .pshield/commands.yaml
+commands:
+  - match: "make www-preview"
+    append:
+      forward_sandbox_to_host: [4000]
+```
+
+The files load as one file, so moving a section between files never changes its meaning:
+
+- `append:` lists union across the files.
+- Every conflict that is an error within one file is an error across files. A field may sit under `overwrite:` in one
+  file only, and a field under `append:` in one file and `overwrite:` in another is rejected with both files named. So
+  is an `environment.overwrite` key under `append:` in two files.
+- An action may be defined under `actions:` in one file only.
+- `commands:` rules are tried in order: those in `config.yaml` first, then each included file's in `include:` order.
+- `env_file` entries keep file order.
+
+An included file has the schema of `config.yaml`, without an `include:` of its own, so `config.yaml` alone decides which
+files load. Each entry is a file name in `.pshield/` ending in `.yaml` or `.yml`, with no directory part, listed once,
+and other than `config.yaml` or `config.yml`. A listed file that does not exist fails the load, because its `overwrite:`
+might be what narrows access. A file in `.pshield/` that no `include:` lists is never read.
+
+An included file sits in the read-only `.pshield/` directory, and pshield refuses it if it is a symlink or has a second
+hard link, as it does `config.yaml`.
+
+## `commands`
+
+`commands:` holds command rules, which apply policy changes only when the command line matches a pattern, so one command
+can get a port or host that the rest of the project does not. Each rule has a `match:` pattern, its own `append:` and
+`overwrite:`, and optional `hooks:`, which are host commands run around the matched command.
+
+```yaml
+commands:
+  - match: "make www-preview"
+    append:
+      forward_sandbox_to_host: [4000]
+
+  - match:
+      - "make dev **"
+      - "npm run dev **"
+    append:
+      network:
+        allow: ["tcp://*.mantine.dev:443", "tcp://dev-api.internal.example:[80,8000-8100]"]
+```
+
+### Match patterns
+
+`match:` takes one pattern or a list. A pattern is a sequence of words compared one to one with the invocation: the
+profile name first, then the arguments as typed. Arguments that `args.forced_append` injects and the `entrypoint` prefix
+are not part of the comparison.
+
+| Pattern word           | Matches                                                      |
+| ---------------------- | ------------------------------------------------------------ |
+| `www-preview`          | exactly that one argument                                    |
+| `www-*`                | one argument, `*` being any run of characters including `/`  |
+| `?`, `[a-z]`, `[!a-z]` | one character within one argument                            |
+| `\*`                   | a literal `*`                                                |
+| `**`                   | zero or more whole arguments (once per pattern, never first) |
+
+Without `**` the match is exact, so `make www-preview` does not match `make www-preview deploy`. A trailing `**` accepts
+extra arguments, and `make ** www-preview` accepts flags such as `-j8` before the target. Words split on whitespace, so
+an argument that contains a space is matched with `*` or `?`.
+
+### Order
+
+Rules are tried in file order and the first match wins. The rule's sections apply after the top-level ones, so a rule's
+`overwrite:` replaces the list as the top-level sections left it. A rule may set a field that the top level also sets,
+because they are separate layers, but not in both its own `append:` and `overwrite:`. Rule sections accept the same
+fields as the top-level ones and are validated the same way, with error paths such as `commands[1].append.share`. The
+sandbox banner shows the pattern of the rule that applied.
+
+`pshield workspace mount` edits only the top-level `append:`, so rules are edited by hand. A rule without `append:` or
+`overwrite:` is valid when it carries only hooks.
+
+## `hooks`
+
+A rule's `hooks:` runs commands on the host before and after the matched invocation, outside every sandbox, after root
+approves them. The fields, the approval, and the locked-file snapshots are in [Command hooks](/docs/guides/hooks).
+
+## `actions`
+
+`actions:` defines named scripts that a sandboxed tool may ask pshield to run on the host, and an `actions:` list under
+`append:` or `overwrite:` grants them. Definitions, approval, and the forward line are in
+[Workspace actions](/docs/guides/actions).
+
+## Where to go next
+
+- [Workspaces](/docs/concepts/workspaces): registration, nesting, and the protection of the config during a run.
+- [Profile schema](/docs/reference/profile-schema): the syntax of each field that a workspace modifies.
+- [Command line](/docs/reference/cli): the `pshield workspace` subcommands.

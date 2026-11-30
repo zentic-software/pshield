@@ -1,0 +1,21 @@
+Package: pshield
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: @ARCH@
+Depends: bubblewrap (>= 0.6), xdg-dbus-proxy
+Recommends: dbus, apparmor (>= 4.0.0)
+Maintainer: @MAINTAINER@
+Homepage: https://pshield.zenticsoftware.com
+Description: Per-tool sandboxing wrapper for developer tools
+ pshield runs developer tools (npm, pip, AI agents, IDEs, ...) inside an
+ unprivileged bubblewrap sandbox with a default-deny network, filesystem and
+ environment policy described by one self-contained YAML file per tool.
+ .
+ This package installs the pshield, pshield-bridge and pshield-service binaries,
+ the libpshield-trace.so trace helper, the vendor default tool profiles, and the
+ pshield-service systemd user unit. No component runs as root.
+ .
+ The service is enabled for every user and starts at their next login. Each
+ user installs the shell hooks themselves with `pshield aliases install`.
+ User policy overrides live in /etc/pshield and are never modified by upgrades.

@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# Which commands may call which actions, included from config.yaml.
+#
+# The example action is not granted here, so no launch depends on it. To try it:
+#   1. Uncomment the rule below.
+#   2. Run outside a sandbox: sudo pshield workspace actions allow
+#   3. Start claude and have it run: scripts/example-action.sh hello
+#
+# commands:
+#   - match: "claude **"
+#     append:
+#       actions: [example]

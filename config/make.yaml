@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# make runs whatever its recipes call, so it gets the package managers a build
+# commonly drives, the compiler headers and libraries, and the working
+# directory. It gets no container engine, no user systemd manager, and no
+# credentials: each of those would let a recipe run code outside the sandbox or
+# act as you. A build that needs one gets it from a workspace commands: rule,
+# scoped to that target, or from a site copy of this file in /etc/pshield.
+# Know what it hands over first. For example:
+#
+#   filesystem:
+#     rw:
+#       - "$XDG_RUNTIME_DIR/docker.sock"   # docker run -v "$HOME:/h" reaches the host
+#       - "$XDG_RUNTIME_DIR/systemd"       # systemd-run --user runs a host process
+include:
+  - npm
+  - npx
+  - pnpm
+  - yarn
+  - conda
+  - conda-lock
+  - pip
+  - pip3
+  - go
+  - cargo
+
+filesystem:
+  rw:
+    - "$PWD"
+  ro:
+    - "/usr/include"
+    - "/usr/lib"
+    - "/usr/share"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - CC
+    - CXX
+    - CFLAGS
+    - CXXFLAGS
+    - LDFLAGS
+    - MAKEFLAGS

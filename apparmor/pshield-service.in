@@ -1,0 +1,131 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# AppArmor profile for pshield-service. The Makefile fills in the install
+# paths. The .deb ships it as a conffile; put site-local rules in
+# /etc/apparmor.d/local/pshield-service.
+#
+# Purpose: let the systemd --user service run on hosts with
+#   kernel.apparmor_restrict_unprivileged_userns = 1   (Ubuntu 24.04+)
+# without being swept into the kernel's restrictive default `unprivileged_userns`
+# profile. That default confinement denies pshield-service's connect() to the
+# bind-mounted port-forward socket ("Failed name lookup - disconnected path"),
+# breaking forward_sandbox_to_host / forward_host_to_sandbox.
+#
+# It also REPLACES the ProtectSystem=/ProtectHome=/PrivateTmp= sandboxing that
+# used to live in the unit: on a --user service those are implemented via an
+# unprivileged user namespace, which is exactly what trips the restriction.
+# This profile gives equivalent (stricter) confinement — a read-only system
+# view with writes confined to the pshield runtime dir and /tmp — with no
+# userns required.
+#
+# Requires AppArmor 4.0 (abi/4.0, `userns` rule). On older/absent AppArmor the
+# profile simply isn't loaded; the unit's `AppArmorProfile=-pshield-service`
+# tolerates that (leading `-`), and such hosts don't have the userns
+# restriction anyway.
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile pshield-service @BIN_DIR@/pshield-service flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/ssl_certs>
+
+  # Permit unprivileged user-namespace creation for this binary. This also
+  # marks the process as "userns-handled" so the kernel restriction does not
+  # force it into the default unprivileged_userns profile.
+  userns,
+
+  # Egress to allowed targets / the upstream proxy, plus the unix control
+  # sockets (proxy.sock, log.sock, sandbox_to_host.sock, host_to_sandbox.sock).
+  network inet  stream,
+  network inet6 stream,
+  network unix  stream,
+  unix (connect, send, receive) type=stream,
+
+  # UDP: allowed udp:// targets (SOCKS5 UDP associations) and DNS lookups by
+  # Go's resolver; udp.sock is a SOCK_SEQPACKET unix socket (one connection
+  # per association).
+  network inet  dgram,
+  network inet6 dgram,
+  network unix  seqpacket,
+  unix (connect, send, receive) type=seqpacket,
+
+  # Go's runtime delivers SIGURG to its own threads for async goroutine
+  # preemption; under the stacked profile the peer carries the profile label,
+  # so permit the service to signal itself. On hosts with
+  # kernel.apparmor_restrict_unprivileged_userns=1 the service is placed in a
+  # profile *stack* (audit: "converted to stacking"), so its own runtime label
+  # becomes `pshield-service//&unconfined` rather than the bare profile name —
+  # match both, or the SIGURG self-signal is denied.
+  signal (send, receive) peer=pshield-service,
+  signal (send, receive) peer=pshield-service//&unconfined,
+
+  # Run revocation (proxy.Reap). A run's token is honoured only while the
+  # pshield that registered it is alive, checked against /proc/<pid>/stat;
+  # when it died without cleaning up, the service SIGKILLs the sandbox's
+  # processes, found through /proc/<pid>/task/*/children. Those run unconfined,
+  # under unprivileged_userns where unprivileged user namespaces are restricted,
+  # or, where Ubuntu's bwrap-userns-restrict profile is loaded, as bwrap and
+  # (everything in the sandbox) bwrap//&unpriv_bwrap: without those two a
+  # revoked sandbox keeps running. Only SIGKILL, and only to these peers.
+  @{PROC}/[0-9]*/stat                      r,
+  @{PROC}/[0-9]*/task/                     r,
+  @{PROC}/[0-9]*/task/[0-9]*/children      r,
+  signal (send) set=(kill) peer=unconfined,
+  signal (send) set=(kill) peer=unprivileged_userns,
+  signal (send) set=(kill) peer=bwrap,
+  signal (send) set=(kill) peer=bwrap//&unpriv_bwrap,
+
+  # Reading another process's stat makes the kernel check ptrace read, which
+  # only decides whether a few fields are hidden (the wait channel, the stack
+  # and instruction pointers). The start time the lease needs is always there,
+  # and the service needs none of the hidden fields. A denial would be audited
+  # on every lease check (twice a second per run), so refuse quietly. For a
+  # process in the sandbox's own user namespace the same check asks for
+  # CAP_SYS_PTRACE, which the service never needs either.
+  deny ptrace (read),
+  deny capability sys_ptrace,
+
+  # --- Filesystem confinement (replaces ProtectSystem=strict / ProtectHome=
+  #     read-only / PrivateTmp= from the unit). Read-only system view; the only
+  #     writable trees are the pshield runtime dir and /tmp. ---
+
+  # Own binary and shared libraries.
+  @BIN_DIR@/pshield-service           mr,
+  /{usr/,}lib{,32,64}/**              mr,
+  /{usr/,}lib/@{multiarch}/**         mr,
+
+  # Policy inputs and general read-only system access.
+  /etc/**                            r,
+  /usr/**                            r,
+  @SHARE_DIR@/**                    r,
+  /sys/devices/system/**             r,
+
+  # Go's net.Listen reads this to size the listen backlog for every host-side
+  # TCP listener (forward_sandbox_to_host) and unix listener; without it Go
+  # silently falls back to SOMAXCONN=128 and the denial spams the audit log.
+  @{PROC}/sys/net/core/somaxconn     r,
+
+  # Runtime state: proxy.sock, log.sock, tokens/, and the port-forward sockets,
+  # via the host-side XDG_RUNTIME_DIR path. The service mkdir()s the pshield/
+  # dir itself on startup, so the dir entry needs w (create), not just r.
+  /run/user/[0-9]*/pshield/          rw,
+  /run/user/[0-9]*/pshield/**        rw,
+
+  # The port-forward sockets are bound by pshield-bridge *inside the sandbox* at
+  # /run/pshield/{sandbox_to_host,host_to_sandbox}/…. On connect() AppArmor
+  # names the peer by that (sandbox-side) bind path — reattached to root by
+  # flags=(attach_disconnected) — so it must be permitted here too, not just the
+  # host-side /run/user/*/pshield path above.
+  /run/pshield/                      r,
+  /run/pshield/**                    rw,
+
+  # Scratch space (previously PrivateTmp=).
+  owner /tmp/**                      rw,
+
+  # Site-local additions / overrides.
+  include if exists <local/pshield-service>
+}

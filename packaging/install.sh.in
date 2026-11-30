@@ -1,0 +1,110 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# Portable installer for the pshield release tarball. Lays down the same files
+# as `make install`, without the Go toolchain or the source tree. Run as root:
+#
+#   sudo ./install.sh               install or upgrade
+#   sudo ./install.sh --uninstall   remove everything but /etc/pshield
+#
+# The Makefile fills in the paths, which the binaries are built for:
+#   @BIN_DIR@/{pshield,pshield-bridge,pshield-service}
+#   @SHARE_DIR@/{*.yaml,proxy/*.yaml,libpshield-trace.so}
+#   @UNIT_DIR@/pshield-service.service
+#   /etc/apparmor.d/pshield-service     (loaded if apparmor_parser is present)
+#   /etc/pshield/config.yaml            (seeded only if absent)
+#
+# Runtime dependencies (install via your package manager): bubblewrap,
+# xdg-dbus-proxy, and dbus for the D-Bus filtering features.
+set -eu
+
+SRC="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+BIN_DIR=@BIN_DIR@
+SHARE_DIR=@SHARE_DIR@
+UNIT_DIR=@UNIT_DIR@
+CONFIG_DIR=/etc/pshield
+APPARMOR_DIR=/etc/apparmor.d
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "install.sh: must run as root (try: sudo ./install.sh)" >&2
+  exit 1
+fi
+
+if [ "${1:-}" = "--uninstall" ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --global disable pshield-service.service >/dev/null 2>&1 || true
+  fi
+  if command -v apparmor_parser >/dev/null 2>&1 && [ -f "$APPARMOR_DIR"/pshield-service ]; then
+    apparmor_parser -R "$APPARMOR_DIR"/pshield-service >/dev/null 2>&1 || true
+  fi
+  rm -f "$BIN_DIR"/pshield "$BIN_DIR"/pshield-bridge "$BIN_DIR"/pshield-service \
+    "$UNIT_DIR"/pshield-service.service "$APPARMOR_DIR"/pshield-service
+  rm -rf "$SHARE_DIR"
+  echo "pshield: removed. $CONFIG_DIR is left in place."
+  exit 0
+fi
+
+# The .deb installs the same commands under /usr. Two installs would shadow each
+# other, so refuse to add a second one.
+if dpkg-query -W -f='${Status}' pshield 2>/dev/null | grep -q 'ok installed$'; then
+  echo "install.sh: the pshield package is installed; remove it first (sudo apt remove pshield)" >&2
+  exit 1
+fi
+
+install -d "$BIN_DIR" "$SHARE_DIR" "$UNIT_DIR" "$CONFIG_DIR"
+
+install -m 755 "$SRC"/bin/pshield "$SRC"/bin/pshield-bridge "$SRC"/bin/pshield-service "$BIN_DIR"/
+install -m 644 "$SRC"/share/pshield/*.yaml "$SHARE_DIR"/
+install -d "$SHARE_DIR"/proxy
+install -m 644 "$SRC"/share/pshield/proxy/*.yaml "$SHARE_DIR"/proxy/
+# The trace library is LD_PRELOADed into sandboxed tools, so it must match the
+# host's libc. The tarball carries a glibc and a musl build; install the musl
+# one only on a musl host (no GNU libc, and a musl loader present).
+TRACE_LIB=libpshield-trace.so
+if ! getconf GNU_LIBC_VERSION >/dev/null 2>&1 && ls /lib/ld-musl-*.so.1 >/dev/null 2>&1; then
+  TRACE_LIB=libpshield-trace-musl.so
+fi
+install -m 644 "$SRC"/share/pshield/"$TRACE_LIB" "$SHARE_DIR"/libpshield-trace.so
+install -m 644 "$SRC"/systemd/pshield-service.service "$UNIT_DIR"/pshield-service.service
+
+# AppArmor profile — needed for the --user service under
+# kernel.apparmor_restrict_unprivileged_userns=1 (Ubuntu 24.04+). Best-effort:
+# always laid down; loaded only where apparmor_parser exists (the unit's
+# `AppArmorProfile=-pshield-service` tolerates its absence otherwise).
+if [ -f "$SRC"/apparmor/pshield-service ]; then
+  install -d "$APPARMOR_DIR"
+  install -m 644 "$SRC"/apparmor/pshield-service "$APPARMOR_DIR"/pshield-service
+  if command -v apparmor_parser >/dev/null 2>&1; then
+    apparmor_parser -r -W "$APPARMOR_DIR"/pshield-service >/dev/null 2>&1 \
+      && echo "pshield: loaded AppArmor profile $APPARMOR_DIR/pshield-service" \
+      || echo "pshield: WARNING could not load AppArmor profile (continuing)"
+  fi
+fi
+
+if [ ! -f "$CONFIG_DIR/config.yaml" ]; then
+  install -m 644 "$SRC"/share/pshield/config.yaml.example "$CONFIG_DIR"/config.yaml
+  echo "pshield: installed default config to $CONFIG_DIR/config.yaml"
+else
+  echo "pshield: $CONFIG_DIR/config.yaml exists — left unchanged"
+fi
+
+# Enable the --user service for all users (current and future), like the .deb.
+# Skipped silently on hosts without systemd.
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --global enable pshield-service.service >/dev/null 2>&1 \
+    && echo "pshield: service enabled for all users (starts on next login)" || true
+fi
+
+echo "pshield $(cat "$SRC"/VERSION 2>/dev/null || echo '') installed to $BIN_DIR."
+cat <<EOF
+
+The filtering service starts on next login (or 'systemctl --user start
+pshield-service' to start it in the current session now).
+
+Remaining setup is intentionally NOT automated (security / no-root by design):
+  * sudo pshield pwd allow /path/to/project   # explicit per-project opt-in
+  * pshield aliases install && source ~/.bashrc   # shell hooks for all tools (per-user)
+
+Verify with:  pshield version
+EOF

@@ -1,0 +1,151 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Shell-integrated tools"
+description: "Sandboxing conda, nvm, and other tools that are shell functions rather than plain binaries."
+---
+
+Some tools are bash functions installed into the shell by `conda init` or by sourcing `nvm.sh`. They work by modifying
+the calling shell: changing `PATH`, setting variables, and activating environments. A sandboxed child process cannot
+change its parent's environment, so these tools need a different install method from a plain binary.
+
+An install method is how `pshield aliases install` hooks a tool into interactive shells. The command writes a block
+between markers in `~/.bashrc`, and for a plain binary that block holds an alias such as `alias npm="pshield run npm"`,
+which starts every `npm` command in a sandbox.
+
+An alias breaks a shell function silently. It shadows the shell function, so `conda activate myenv` runs inside
+bubblewrap, modifies the sandbox's environment, and exits. The sandbox is torn down, the calling shell is unchanged, and
+no error is printed.
+
+## Which install method fits a tool?
+
+Each tool's profile, the YAML file that defines its sandbox, chooses the method in its `install.method` field. It takes
+one of three values, chosen by what the tool is underneath:
+
+| The tool is                                                | Method     | Example        |
+| ---------------------------------------------------------- | ---------- | -------------- |
+| A plain binary                                             | `alias`    | npm, pip, curl |
+| A shell function that locates a real binary via a variable | `exe_var`  | your own tools |
+| A shell function that pshield wraps                        | `function` | conda, nvm     |
+
+## `exe_var`: a function backed by a binary
+
+Some shell functions do shell-level work themselves and delegate the rest to a binary named by a variable. Pointing that
+variable at pshield sandboxes the delegated work and leaves the function intact.
+
+```yaml
+install:
+  method: exe_var
+  var: MYTOOL_EXE
+```
+
+`pshield aliases install` then:
+
+1. Creates a shim, the symlink `pshield-mytool` in `~/.local/share/pshield/bin/` (`$XDG_DATA_HOME/pshield/bin/` when
+   that variable is set), pointing at the `pshield` binary. An existing shim is left as it is.
+2. Writes `export MYTOOL_EXE=` followed by the shim's absolute path, such as
+   `/home/you/.local/share/pshield/bin/pshield-mytool`, into its block in `~/.bashrc`.
+3. Writes no alias, so the shell function remains the entry point.
+
+`pshield` is a busybox-style multi-call binary: invoked as `pshield-<tool>`, it rewrites its own invocation to
+`run <tool>`. The shim therefore carries no content, so creating it needs no root, and a profile written by hand in
+`/etc/pshield` behaves exactly like one shipped in `/usr/share/pshield`.
+
+The method protects only a tool that leaves the variable alone. If the tool's own shell code can reset the variable to
+the real binary, later calls leave the sandbox with no warning. Conda does this, so it uses `function`.
+
+<Callout kind="security" title="The shim directory is read-only in every sandbox">
+  A tool with write access to an enclosing path, such as a profile that mounts `~/.local` read-write, could otherwise
+  replace a shim with its own binary and have it executed on the next invocation. pshield ro-binds the shim directory
+  into every sandbox, so the symlink cannot be rewritten from inside one.
+</Callout>
+
+## `function`: a function with nothing underneath
+
+`nvm` downloads and extracts Node.js inline in the shell function. It has no binary to shim and no variable to repoint,
+and an alias would exec an `nvm` binary that does not exist.
+
+Two profile fields work together. `entrypoint` replaces the program pshield runs inside the sandbox, here bash with the
+function re-sourced. `install.method: function` installs a shell function, given in the `function` field, that routes
+only the network-touching subcommands through `pshield run nvm`.
+
+```yaml
+entrypoint:
+  - bash
+  - "-c"
+  - 'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm "$@"'
+  - nvm
+
+install:
+  method: function
+  function: |
+    # …snapshots the real nvm function and redefines it to dispatch
+    # install/uninstall/ls-remote to `pshield run nvm`, forwarding
+    # everything else to the original in the calling shell.
+```
+
+`config/nvm.yaml` in the repository carries the full block. Its length comes from two requirements: it must be
+independent of ordering, so it re-runs from `PROMPT_COMMAND` if `nvm.sh` is sourced later in `~/.bashrc`, and it must be
+idempotent under re-sourcing.
+
+### Why the routed set is an allow list
+
+The wrapper dispatches an explicit list of subcommands to the sandbox (`install`, `uninstall`, `reinstall-packages`,
+`ls-remote`, `version-remote`, and `install-latest-npm`) and sends everything else to the original function.
+
+Two kinds of subcommand must stay in the calling shell:
+
+- Subcommands that mutate it (`use`, `deactivate`, `unload`), because a sandboxed child cannot change its parent's
+  `PATH`.
+- Subcommands that read its live state (`current`, `which`, `ls`), because the sandbox sources `nvm.sh --no-use`, so no
+  version is current in there.
+
+An allow list fails safe. A subcommand missing from it runs unsandboxed but behaves correctly. A subcommand missing from
+an equivalent deny list would run sandboxed and misbehave with no error.
+
+## Conda
+
+`conda` is a shell function whose `activate` evaluates output that sets `CONDA_EXE` to the real binary, so the conda
+profile uses `function`. `conda activate` and `conda deactivate` run conda's own code in the calling shell, and every
+other subcommand goes through `pshield run conda`. An unknown subcommand is sandboxed, so a subcommand added in a later
+conda release is covered by default. `command conda` runs conda unsandboxed.
+
+Activating an environment changes the shell, and starts no sandbox. Tools with a pshield profile, such as `npm` or
+`pip`, stay sandboxed under their own profile. Anything else in the environment, such as `python`, runs unsandboxed.
+`conda run -n myenv COMMAND` keeps everything in one sandbox under the conda profile.
+
+## Writing `subcommand_bypass` patterns
+
+`subcommand_bypass` is a profile field listing invocations that pshield runs without a sandbox, for subcommands such as
+`activate` that must change the calling shell. Each pattern is a Go regular expression matched against the arguments
+joined into one string. A match runs the real binary with the full host environment and no sandbox.
+
+```yaml
+subcommand_bypass:
+  - '^activate\b' # good: anchored to the subcommand position
+  - 'activate' # bad: also matches `conda install activate-helper`
+  - '^(-{1,2}\S+\s+)*activate\b' # allows boolean flags before the subcommand
+```
+
+Anchor every pattern with `^`, and end the name with `\b` so a prefix does not match a longer name. An invalid regular
+expression is a load-time error.
+
+## Verifying the install
+
+```bash
+pshield aliases list       # shows each profile and its install method
+type conda                 # should report a shell function
+
+conda activate myenv       # runs in this shell, prompt changes, no pshield banner
+conda install numpy        # sandboxed: pshield prints its start banner, and network decisions reach the journal
+```
+
+If `type conda` reports an alias, the profile's `install.method` is still `alias`. Fix the YAML and re-run
+`pshield aliases install`. Re-run it as well if `conda init` has rewritten `~/.bashrc` since the hooks were installed,
+because pshield's block must come after the tool's own setup.
+
+## Where to go next
+
+- [Profile schema](/docs/reference/profile-schema): the `install`, `entrypoint`, and `subcommand_bypass` fields in full.
+- [Profiles](/docs/concepts/profiles): how a profile is resolved and composed.
+- [Command line](/docs/reference/cli): the `pshield aliases` subcommands.

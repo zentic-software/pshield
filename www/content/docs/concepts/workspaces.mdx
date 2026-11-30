@@ -1,0 +1,233 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Workspaces"
+description:
+  "A registered workspace adjusts every tool profile for one project tree from a committed file that the sandboxed
+  tools cannot write."
+---
+
+A workspace is a project directory whose `.pshield/config.yaml` adjusts the tool profiles for every run started inside
+it. A [profile](/docs/concepts/profiles) is the YAML file that lists what one tool may use on any machine, such as npm's
+registry and cache. The workspace states what one project adds or removes: a staging host, a build cache outside the
+tree, a dev-server port, a database on the host loopback. The file is committed with the project, so every checkout runs
+under the same policy.
+
+pshield reads the file only after root registers the directory in `/etc/pshield/config.yaml`. That registration is the
+security property of the design, and the rest of this page follows from it.
+
+```bash
+cd ~/projects/myapp
+sudo pshield workspace add      # registers the real path, with symlinks resolved
+pshield workspace list          # needs no root
+```
+
+```yaml
+# ~/projects/myapp/.pshield/config.yaml
+append:
+  network:
+    allow: ["tcp://staging.internal.example:443"]
+  filesystem:
+    rw: ["{project_root}/../.git/modules/myapp"] # a submodule's gitdir lives in the parent checkout
+
+commands:
+  - match: "npm run dev **"
+    append:
+      forward_sandbox_to_host: [3000] # only the dev server gets the host listener
+```
+
+Everything under `append:` is added to the profile of whichever tool runs in the project: here one more host the tool
+may connect to (`network.allow`) and one more directory mounted read-write (`filesystem.rw`). `{project_root}` stands
+for the workspace's absolute path, so the file works wherever the project is checked out. Each entry under `commands:`
+is a rule that applies only when the command line matches its `match:` pattern. This one forwards port 3000 from the
+sandbox to the host for `npm run dev`, so that a browser on the host can reach the dev server. Every field and its
+validation rules are in [Workspace config](/docs/reference/workspace-config).
+
+## Why must a workspace be registered?
+
+A sandboxed tool usually has write access to `$PWD`, so any file pshield reads from the working tree may have been
+written by the code pshield is containing. If pshield honoured every `.pshield/config.yaml` it found, a `postinstall`
+script could write one that adds its own exfiltration host to `network.allow`, and the next run in that directory would
+apply it.
+
+Registration moves the trust anchor out of the sandbox. The list of workspaces lives in root-owned
+`/etc/pshield/config.yaml`, and only `sudo pshield workspace add` extends it. The path must lie inside a directory that
+root has allowed tools to run in (`pwd.allow`), and pshield stores its real path with symlinks resolved, because only a
+real directory can be pinned in the sandbox (see [below](#how-is-the-config-protected-during-a-run)).
+
+A config that existed before registration was written while the directory was still sandbox-writable. `workspace add`
+therefore prints it, together with every further file it pulls in from `.pshield/` through an `include:` list, so it can
+be reviewed at the moment it becomes trusted.
+
+A `.pshield/config.yaml` in a directory that no registered workspace covers is ignored. When the working directory
+itself holds one, pshield also prints a warning on stderr:
+
+```text
+pshield: warning: ./.pshield/ holds a workspace config but this project is not a registered workspace; its overrides are ignored
+  register with: sudo pshield workspace add
+```
+
+In other words, a planted file and a missing registration produce the same visible symptom, and neither changes the
+policy.
+
+## Which config governs a run?
+
+A run uses exactly one workspace config: the one in the closest registered workspace at or above the working directory.
+Configs are not inherited from enclosing workspaces, so an inner workspace repeats any setting it also needs.
+
+```
+/work/monorepo/.pshield/config.yaml            registered
+/work/monorepo/a-project/.pshield/config.yaml  not registered
+/work/monorepo/b-project/.pshield/config.yaml  registered
+```
+
+| Run from                              | Config used                                       |
+| ------------------------------------- | ------------------------------------------------- |
+| `/work/monorepo`                      | `monorepo`'s                                      |
+| `/work/monorepo/b-project` (or below) | `b-project`'s only, nothing from `monorepo`       |
+| `/work/monorepo/a-project` (or below) | `monorepo`'s, because `a-project`'s is not listed |
+
+An unregistered config inside a registered workspace, such as `a-project`'s, is ignored without a warning, because the
+selected root's config is the only one pshield reads.
+
+## How does a workspace modify a profile?
+
+pshield resolves the tool's profile first and then applies the workspace config to it, followed by any command rule that
+matches the command line. The figure traces `npm run dev` in a registered project through each layer.
+
+<PolicyMerge />
+
+The workspace config has two sections, which differ in their merge operator:
+
+- `append:` unions its lists into the profile's lists, without duplicates. A project uses it to add a host, a mount, or
+  a port to the tool's baseline.
+- `overwrite:` replaces the profile's list. A project uses it to narrow a profile: `network: {allow: []}` removes all
+  network access for runs in the project. Likewise `share: []` empties the profile's list of namespaces shared with the
+  host, which restores the isolation the profile lifted.
+
+A field may appear in `append:` or in `overwrite:`, never in both, because a field in both would need a precedence rule
+with no principled answer. Under `overwrite:`, an explicit empty list clears the field and an absent field keeps the
+profile's value.
+
+A profile and a workspace can both set a fixed value for the same environment variable, under `environment.overwrite`.
+The workspace value wins. When one profile includes another profile with `include:`, the same conflict resolves the
+other way, in favour of the including profile. The two differ because a workspace makes a more specific statement about
+one project than the profile does, while an included profile is a dependency that the including profile is expected to
+override.
+
+Paths and `environment.overwrite` values in a workspace may use `{project_root}`, which pshield replaces with the
+absolute workspace root before `$VAR` expansion, so the committed file works wherever each developer checks the project
+out. That is also how a project changes [where installs go](/docs/guides/installs). Workspace mounts pass the same check
+against root's denied directories (`pwd.deny`) as profile mounts, on the path actually mounted after globbing and
+symlink resolution, so a workspace cannot mount a denied directory.
+
+## How do command rules scope an override?
+
+A command rule applies an override only to invocations that match a word pattern, and leaves every other run in the
+project at the workspace-wide policy. A project whose dev server starts through one command needs the port forwarded for
+that command alone, so `npm install` and `make test` in the same tree hold no listener.
+
+```yaml
+commands:
+  - match: "make www-preview"
+    append:
+      forward_sandbox_to_host: [4000]
+
+  - match: ["make dev **", "npm run dev **"]
+    append:
+      network:
+        allow: ["tcp://dev-api.internal.example:[80,8000-8100]"]
+```
+
+A pattern is compared word by word with the profile name followed by the arguments as typed, and `**` matches any number
+of whole arguments. Rules are tried in file order and the first match wins. The matched rule applies after the
+workspace-wide sections, so a rule's `overwrite:` replaces the list as the workspace-wide sections left it. The pattern
+grammar is in [`commands`](/docs/reference/workspace-config#commands).
+
+A rule grants nothing that the workspace-wide sections could not grant. It matches the words the user typed, which the
+sandboxed tool cannot change, so it only narrows where an override applies. The override then holds for the whole
+sandbox, child processes included: `npm run dev` started by `make www-preview` inside its sandbox shares the forwarded
+port, while a separate `pshield run npm` does not.
+
+## What can only a workspace grant?
+
+Four capabilities exist in a registered workspace and in no tool profile. Each gives up part of the boundary, so each
+rests on the root-owned registration and not on a file that a package could ship.
+
+- `share: [net]` runs the tool in the host network namespace and disables network enforcement for those runs. It serves
+  a tool that cannot send its traffic through pshield's in-sandbox proxy, such as one with its own upstream proxy. See
+  [`net`](/docs/reference/workspace-config#net).
+- `share: [pid]` lets the sandbox see and signal every process the user runs, which an IDE needs to attach a debugger to
+  a process it did not start. See [`pid`](/docs/reference/workspace-config#pid).
+- Hooks run commands on the host, outside every sandbox, before and after a command that matches a rule, for example to
+  start and stop a database container. See [Command hooks](/docs/guides/hooks).
+- Actions let a sandboxed tool ask pshield to run one approved script on the host. See
+  [Workspace actions](/docs/guides/actions).
+
+Hooks and actions also need their own approval, `sudo pshield workspace hooks allow` or
+`sudo pshield workspace actions allow`. Code outside the sandbox runs with the user's full access, so the approval
+records a hash of the exact definition and of every file it depends on. A later change to a hook's rule or files refuses
+the launch until root approves it again. An action runs from a root-owned copy of its files saved at approval, so an
+edit to those files only draws a warning, while a change to the action's definition or to who may call it refuses the
+launch.
+
+## How is the config protected during a run?
+
+Registration makes the file trustworthy. Three further mechanisms keep it unchanged while sandboxes run, as defence in
+depth:
+
+- The `.pshield/` directory of every registered workspace is read-only wherever a sandbox could otherwise write it. This
+  covers the governing workspace and every nested one, so a run in `/work/monorepo` cannot rewrite `b-project`'s config
+  for the next run there.
+- The directories leading to each `.pshield/` are pinned, so a tool cannot rename a parent aside and recreate the path
+  with a config of its own. `MNT_LOCKED` prevents the sandbox from unmounting any of these binds.
+- pshield refuses a `.pshield/`, `config.yaml`, or included file that is a symlink, and a `config.yaml` or included file
+  with a second hard link. The read-only bind protects paths, not inodes, so either kind of link would let a tool
+  rewrite the file from its writable tree.
+
+A workspace mount that targets the workspace's own `<root>/.pshield` is a load error.
+
+## Removing a workspace
+
+```bash
+sudo pshield workspace remove ~/projects/myapp
+```
+
+Removal deletes the registration, the workspace's hook and action approvals, and the stored copies of its action files,
+so registering the directory again does not restore approvals given to an earlier state of the tree. The `.pshield/`
+directory stays on disk and is ignored from then on.
+
+## Moving or deleting a workspace
+
+A registration names a path, so it does not follow a project that moves. Register the new location and remove the old
+one:
+
+```bash
+sudo pshield workspace add ~/projects/myapp-new
+sudo pshield workspace remove ~/projects/myapp    # or every missing one: sudo pshield workspace prune
+```
+
+Until the old path is removed, a run that could write where it was refuses to start:
+
+```text
+pshield: registered workspace /home/you/projects/myapp no longer exists, and this run could create it
+  unregister it: sudo pshield workspace remove /home/you/projects/myapp
+  or every missing one: sudo pshield workspace prune
+```
+
+The registration still makes a config at that path trusted. A tool that can write the parent directory could create the
+missing directory with a config of its own, and the next run there would follow it. pshield refuses the run instead of
+creating an empty directory in its place. Runs that cannot write the old location start as usual.
+
+`pshield workspace list` marks each registered directory that no longer exists, and `prune` removes all of those
+registrations, printing each one. A workspace on a drive that is not mounted counts as missing too.
+
+`pshield pwd deny` refuses a pattern that covers a registered workspace, so a broad deny cannot disable a project by
+accident. Remove the registration first.
+
+## Where to go next
+
+- [Workspace config](/docs/reference/workspace-config): every field, the merge rules, and how to split the file.
+- [Command hooks](/docs/guides/hooks): start a database or other host service around a sandboxed command.
+- [Workspace actions](/docs/guides/actions): let a sandboxed tool trigger one approved job on the host.
+- [Profiles](/docs/concepts/profiles): the per-tool baseline that a workspace modifies.

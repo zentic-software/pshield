@@ -1,0 +1,161 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Workspace actions"
+description:
+  "Letting a sandboxed tool run one approved script on the host, from a root-owned copy that the tool cannot change."
+---
+
+An action is a named script that a sandboxed tool may ask pshield to run outside its sandbox. It suits a job that the
+tool must be able to trigger but must not be able to change, such as building and publishing a container image from
+committed code only. The tool makes the request, the `pshield` process that started the sandbox checks that the run was
+granted the action and that root approved it, and the script runs on the host with the user's access, from a root-owned
+copy saved at approval time.
+
+Actions resemble [command hooks](/docs/guides/hooks), host commands that pshield runs before and after a command the
+user typed. An action runs when the sandboxed tool asks, so its definition, the commands granted it, and its files are
+all part of the approval.
+
+<ActionCall />
+
+## How is an action defined and granted?
+
+Actions live in the project's workspace config: `.pshield/config.yaml` or a file it lists under `include:`, which
+pshield reads only for a project that root has registered. An action is defined once under `actions:` and then granted
+by name:
+
+```yaml
+# .pshield/actions.yaml, listed in include:
+actions:
+  build-image:
+    run: ["{locked:tools/build-image.sh}"]
+    lock: [tools/lib.sh]
+    timeout: 3h
+```
+
+```yaml
+# Grant it to one command
+commands:
+  - match: "claude **"
+    append:
+      actions: [build-image]
+```
+
+```yaml
+# Or to every command in the workspace
+append:
+  actions: [build-image]
+```
+
+The definition names the script to run. `{locked:PATH}` stands for the approved copy of a file in the project, so the
+script that runs is the one root reviewed. The first grant is a command rule: an entry under `commands:` that applies
+only to command lines matching its `match:` pattern, here any `claude` invocation. The second grant sits at the top
+level and applies to every command run in the project.
+
+Grants use the workspace config's two merge sections. `append.actions` adds to the granted actions, `overwrite.actions`
+replaces them, and `overwrite: {actions: []}` in a rule removes a workspace-wide grant for that command.
+
+| Field             | Meaning                                                                                                              |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `run`             | The argv, a list, with the caller's arguments added after it. A program inside the workspace must be `{locked:PATH}` |
+| `lock`            | Other files the action depends on, relative to the workspace root                                                    |
+| `env`             | Literal variables set on top of the user's environment                                                               |
+| `cwd`             | Working directory, absolute or `{project_root}/...` (default: the workspace root)                                    |
+| `timeout`         | How long the action may run before it is stopped, `1s` to `24h` (default `5m`)                                       |
+| `pass_caller_env` | `true` lays the sandboxed caller's environment over the user's (default `false`, see the warning below)              |
+
+An action name matches `[a-z0-9][a-z0-9_-]*`, is at most 64 characters long, and is unique across the included files.
+Granting a name that no file defines is a load error.
+
+The pshield repository has a working example: `.pshield/actions.yaml` defines it, `.pshield/hooks.yaml` shows the grant,
+commented out so that nothing depends on it, and `scripts/example-action.sh` is the script.
+
+## How is an action approved?
+
+```bash
+pshield workspace actions list                     # each action, who may call it, and whether it is approved
+sudo pshield workspace actions allow               # review each action and what changed, then approve
+sudo pshield workspace actions allow build-image   # the same, for one action only
+```
+
+`allow` shows each action and its locked files in full, or what changed since the last approval. It then saves a
+root-owned copy of those files under `/etc/pshield/actions/`, and that copy is what runs. It also records a hash of each
+action's definition and of every grant of it.
+
+A command granted an action does not launch if the definition or a grant is new or changed, or if the script lacks the
+forward line described [below](#how-does-a-tool-call-an-action). The message names the action and the reason. With a
+workspace-wide grant, one unapproved change therefore stops every command in the workspace. `workspace_actions: false`
+in `/etc/pshield/config.yaml` turns actions off on the whole machine, and a command granted an action then refuses to
+launch.
+
+## How does a tool call an action?
+
+When the first element of `run` is exactly `{locked:PATH}` and that file is a shell script (its `#!` line names `sh`,
+`bash`, `dash`, `ash`, `ksh`, `mksh`, or `zsh`), the script carries one forward line, starting in the first column.
+`allow` adds it above the first line of code if it is missing, and the line is committed with the script:
+
+```bash
+#!/bin/bash
+# Builds an image layer. Usage: build-image.sh <layer>
+[ -n "${PSHIELD:-}" ] && exec pshield actions run build-image "$@"
+
+set -euo pipefail
+case "${1:-}" in
+```
+
+The tool runs the script at its usual path. Inside a sandbox the line hands the call to the approved copy, and outside
+one it does nothing, so the same command works in both places. Code above the line runs once in the sandbox first, so a
+hand-placed line belongs near the top. Any comment is fine, including none.
+
+A program in another language calls `pshield actions run build-image ARGS` directly, and `pshield actions` lists what
+the run may call. The exit code is the action's, or 125 if pshield could not run it.
+
+## What happens when the script is edited?
+
+The script is an ordinary file, so a sandboxed tool can edit it and git tracks it as usual. An edit stops nothing and
+never runs on the host until root approves it. Each call tells the caller:
+
+```text
+pshield: tools/build-image.sh has edits that are not approved; running the approved version.
+  Test your edits in this sandbox with: PSHIELD= tools/build-image.sh
+  Approve them with: sudo pshield workspace actions allow
+```
+
+`PSHIELD= tools/build-image.sh` runs the edited script inside the sandbox, with the sandbox's access only. A new
+approval applies to the next call, without restarting the tool. Removing the forward line refuses the next launch until
+the line is restored or `allow` adds it back.
+
+## How should an action script be written?
+
+An action runs with the user's full access, so the script is responsible for its own security:
+
+- Validate arguments. Arguments and stdin come from the sandboxed tool unchanged. Accept short names and map them to
+  paths in the script, and never accept a path or anything passed to a shell.
+- Trust only locked files. The working directory is usually writable by the tool, so the script never sources or runs
+  files from it. Helpers listed in `lock:` load with `source "$(dirname "$0")/lib.sh"`.
+- Use `$PSHIELD_PROJECT_ROOT` for repository files. `$0` is the approved copy, and only locked files sit beside it.
+- Do not prompt. An action has no terminal of its own.
+- Sandbox what can be sandboxed. The build itself can run under `pshield run some-profile ...`. To have that policy
+  approved with the action, list a profile in `lock:` and run `pshield run "$(dirname "$0")/build.yaml" ...` from a
+  directory outside every registered workspace, because an action starts in the workspace root and a workspace's rules
+  apply to any run started inside it.
+- Publish atomically. pshield stops an action when the caller disconnects, the run ends, or the timeout passes, with
+  `SIGTERM` to its process tree and `SIGKILL` 5 seconds later. Write to a temporary file and rename it.
+
+The action receives the user's environment, its `env:` values, and `PSHIELD_ACTION`, `PSHIELD_TOOL`,
+`PSHIELD_PROJECT_ROOT`, and `PSHIELD_RUN`. Concurrency limits, rate limits, and network rules belong in the script.
+
+<Callout kind="security" title="pass_caller_env gives up the boundary">
+  The caller's environment reaches an action only with `pass_caller_env: true`. With it set, the sandboxed tool chooses
+  `BASH_ENV`, `LD_PRELOAD`, and `PATH` for a process outside the sandbox, so it can run any code on the host. `BASH_ENV`
+  runs before the first line of the script, so the script cannot defend against it. Set it only for a tool trusted that
+  far.
+</Callout>
+
+Every call and every refusal is logged as an [`ACTION` record](/docs/reference/logging#action-records).
+
+## Where to go next
+
+- [Command hooks](/docs/guides/hooks): host commands around a command the user types, under a similar approval.
+- [Workspaces](/docs/concepts/workspaces): registration, and why only a workspace may define host-side code.
+- [Command line](/docs/reference/cli): the `pshield workspace actions` and `pshield actions` subcommands.

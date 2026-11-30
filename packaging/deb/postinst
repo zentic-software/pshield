@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# pshield .deb post-install. Runs as root. pshield itself is a no-root,
+# per-user tool, so this script only does the work that belongs to the system:
+# seed /etc/pshield/config.yaml on first install (never clobbering an existing
+# one), load the AppArmor profile, and enable the user service for every user.
+# Allowing project directories and installing shell aliases stay manual; the
+# steps are printed below.
+set -e
+
+CONFIG_DIR=/etc/pshield
+EXAMPLE=/usr/share/pshield/config.yaml.example
+
+case "$1" in
+  configure)
+    if [ ! -f "$CONFIG_DIR/config.yaml" ]; then
+      mkdir -p "$CONFIG_DIR"
+      if [ -f "$EXAMPLE" ]; then
+        cp "$EXAMPLE" "$CONFIG_DIR/config.yaml"
+        chmod 644 "$CONFIG_DIR/config.yaml"
+        echo "pshield: installed default config to $CONFIG_DIR/config.yaml"
+      fi
+    else
+      echo "pshield: $CONFIG_DIR/config.yaml exists — left unchanged"
+    fi
+
+    # Load the AppArmor profile that lets pshield-service run under
+    # kernel.apparmor_restrict_unprivileged_userns=1 (Ubuntu 24.04+). Best-effort:
+    # the unit's `AppArmorProfile=-pshield-service` tolerates a missing profile,
+    # so hosts without AppArmor still start the service.
+    if command -v apparmor_parser >/dev/null 2>&1 && [ -f /etc/apparmor.d/pshield-service ]; then
+      apparmor_parser -r -W /etc/apparmor.d/pshield-service >/dev/null 2>&1 \
+        && echo "pshield: loaded AppArmor profile /etc/apparmor.d/pshield-service" \
+        || echo "pshield: WARNING could not load AppArmor profile (continuing)"
+    fi
+
+    # Enable the --user service for all users (current and future). This is the
+    # one piece of per-user setup that root CAN do: --global writes the enable
+    # symlinks under /etc/systemd/user, so every login session starts it. It
+    # cannot --now start a session that may not exist yet; that happens on the
+    # user's next login (or `systemctl --user start pshield-service` to start
+    # one immediately).
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --global enable pshield-service.service >/dev/null 2>&1 || true
+    fi
+
+    cat <<'EOF'
+
+pshield installed. The filtering service is enabled for all users and starts on
+next login (or run `systemctl --user start pshield-service` to start it now).
+
+Remaining setup is intentionally NOT automated (security / no-root by design):
+
+  * Allow the project roots you want to sandbox (explicit opt-in, requires root):
+      sudo pshield pwd allow /path/to/project
+
+  * Install shell aliases for every installed tool profile (per-user, no root):
+      pshield aliases install && source ~/.bashrc
+    (re-run after upgrades to pick up new tools; 'pshield aliases uninstall'
+     removes them; 'pshield aliases list' shows what is managed.)
+
+Verify the install with:  pshield version
+EOF
+
+    # On upgrade the unit file on disk changes, but each user's running
+    # `systemd --user` manager still has the old definition cached and will
+    # warn ("unit file ... changed on disk") until reloaded. root cannot reach
+    # into a live --user session to reload it, so remind upgraders to do the
+    # per-user reload-then-restart themselves. $2 is the previously-configured
+    # version — empty on a fresh install, set on upgrade.
+    if [ -n "$2" ]; then
+      cat <<'EOF'
+
+Upgrading? Refresh your running --user service so it picks up the new unit file:
+  systemctl --user daemon-reload && systemctl --user restart pshield-service
+EOF
+    fi
+    ;;
+esac
+
+exit 0

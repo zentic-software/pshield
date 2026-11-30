@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    - "tcp://apache.org:443"
+    - "tcp://*.apache.org:443"
+    - "tcp://maven.org:443"
+    - "tcp://*.maven.org:443"
+    - "tcp://sonatype.com:443"
+    - "tcp://*.sonatype.com:443"
+    - "tcp://sonatype.org:443"
+    - "tcp://*.sonatype.org:443"
+    - "tcp://maven.google.com:443"
+    - "tcp://dl.google.com:443"
+    - "tcp://jitpack.io:443"
+    - "tcp://github.com:443"
+    - "tcp://*.github.com:443"
+    - "tcp://*.githubusercontent.com:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.m2"
+  ro:
+    # Read-only, so it is skipped where Maven is not the distribution's: a
+    # missing rw path is created, and no user can create one under /etc.
+    - "/etc/maven"
+    - "/usr/share/maven"
+    - "/usr/share/java"
+    - "$JAVA_HOME"
+    # The JDK's configuration on Debian and Ubuntu (java.security and the rest
+    # of the JDK's conf/ link here). Without it no JVM starts.
+    - "/etc/java-*-openjdk"
+    # Maven reads no proxy variables, only Java system properties, so without
+    # this it has no route out. The mvn script sources ~/.mavenrc; this adds
+    # pshield's proxy after the user's own file and MAVEN_OPTS. Maven 3.9's
+    # resolver ignores the properties unless told to use them (the last one).
+    - sandbox: "$HOME/.mavenrc"
+      mode: append
+      content: |
+        MAVEN_OPTS="$MAVEN_OPTS -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={{ proxy_port }} -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={{ proxy_port }} -Daether.connector.http.useSystemProperties=true"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - JAVA_HOME
+    - JAVA_*
+    - JDK_*
+    - M2_HOME
+    - MAVEN_HOME
+    - MAVEN_OPTS
+    - MAVEN_ARGS
+    - MAVEN_CONFIG

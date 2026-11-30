@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# RustRover. pshield runs the `rustrover` command found on PATH (JetBrains
+# Toolbox's shell script, or a link to bin/rustrover of an unpacked tarball)
+# with the shared JetBrains profile, plus the cargo profile for the toolchain,
+# the crate caches, and crates.io. The toolchain is read-only, so the IDE
+# cannot install one or add rust-src: run rustup outside the sandbox first.
+include: [jetbrains, cargo]
+
+# include: does not carry port forwards over.
+forward_sandbox_to_host: [8080, 5000, 5173, 3000]

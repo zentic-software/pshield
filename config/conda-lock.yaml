@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    - "tcp://repo.anaconda.com:443"
+    - "tcp://*.anaconda.com:443"
+    - "tcp://conda.anaconda.org:443"
+    - "tcp://*.anaconda.org:443"
+    - "tcp://*.conda.io:443"
+    # pip-sourced dependencies in environment.yml
+    - "tcp://pypi.org:443"
+    - "tcp://*.pypi.org:443"
+    - "tcp://*.pythonhosted.org:443"
+
+filesystem:
+  rw:
+    # Reads environment.yml / conda-lock.yml; writes lock files here
+    - "$PWD"
+    # User-level conda metadata and package cache
+    - "$HOME/.conda"
+    # Conda installation directories (glob: silently skipped if absent).
+    # Writable because conda installs packages there: an environment, and the
+    # base environment that `conda init` usually puts on PATH, runs on the host
+    # once activated, as it would without pshield.
+    - "$HOME/miniconda*"
+    - "$HOME/anaconda*"
+    - "$HOME/mambaforge*"
+    - "$HOME/miniforge*"
+  ro:
+    # System-wide conda installs (skipped if absent)
+    - "/opt/conda"
+    - "/opt/miniconda"
+    - "/opt/miniforge"
+    - "/usr/local/conda"
+    - "/usr/local/miniconda"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - CONDA_*
+    - MAMBA_*
+    - XDG_CACHE_HOME
+    - CONDA_LOCK_*

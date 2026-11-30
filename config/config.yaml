@@ -1,0 +1,170 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# Unknown keys are load errors, at any depth: a misspelled pwd.deny must not
+# silently empty the deny list. pshield and pshield-service refuse to start
+# until the file is fixed, and the error names the line.
+
+proxy:
+  # Upstream SOCKS5 proxy used by pshield-service to reach the internet.
+  # Accepts bare host:port or socks5://host:port.
+  # Overridden by the --socks flag or ALL_PROXY / SOCKS_PROXY env vars.
+  socks5_proxy: ""
+
+  # Upstream HTTP CONNECT proxy, as host:port or http://host:port. Overridden by
+  # the --http flag. Mutually exclusive with socks5_proxy (a load error). With
+  # neither set, pshield-service dials allowed targets directly.
+  # http_proxy: ""
+
+  # Targets pshield-service dials directly, bypassing the upstream proxy
+  # (comma-separated): exact hostnames, IPs, CIDRs, or .suffix domains. UDP
+  # targets must match it when an upstream is set. Sandboxes do not see this
+  # list: their NO_PROXY is always 127.0.0.1,localhost.
+  no_proxy: "127.0.0.1,localhost"
+
+filesystem:
+  # Paths appended to every tool's rw mount list.
+  # Supports $VAR expansion and glob patterns (*, ?, [...]).
+  # These paths are bind-mounted read-write into every sandbox regardless of
+  # which tool is running. They are checked against pwd.deny at launch time —
+  # a match blocks the invocation.
+  # rw_append:
+  #   - "$HOME/.cache/shared"
+
+  # Paths appended to every tool's ro mount list.
+  # Useful for site-wide resources like corporate CA certificates.
+  # These paths are bind-mounted read-only into every sandbox regardless of
+  # which tool is running. They are also checked against pwd.deny.
+  #
+  # The entries below are the standard system directories required by virtually
+  # every sandboxed tool. Paths that do not exist on the host are skipped
+  # silently. On merged-usr systems /bin and /sbin are symlinks to /usr/bin and
+  # /usr/sbin; bwrap resolves them correctly via the host filesystem.
+  ro_append:
+    - /usr
+    - /bin
+    - /sbin
+    - /lib
+    - /lib64
+    - /lib32
+    - /etc/ssl
+    - /etc/hosts
+    - /etc/resolv.conf
+    - /etc/nsswitch.conf
+    - /etc/alternatives
+  # Add site-wide resources below, for example:
+  #   - "/etc/pki/ca-trust"
+
+# pwd — $PWD allow/deny policy, managed by: sudo pshield pwd allow / sudo pshield pwd deny
+#
+# allow: directories that tools are permitted to run from.
+#        Match is a SUBPATH check: an allow entry also permits every
+#        directory beneath it. This is intentional — project trees are
+#        typically large and you want a single entry to cover all of them.
+#        Example: /home/user/projects also permits
+#                 /home/user/projects/myapp and /home/user/projects/org/repo.
+#        Populate by running from a project root: sudo pshield pwd allow
+#
+# deny:  EXACT-MATCH safety net — blocks specific paths even if they would
+#        otherwise match an allow entry. Subdirectories are NOT automatically
+#        blocked; a deny on /home/user blocks only that exact directory and
+#        leaves /home/user/projects/myapp reachable via the allow list.
+#        This is intentional: a project may legitimately live at $HOME/project
+#        while $HOME itself must never be mounted.
+#
+#        Glob patterns are supported in deny entries:
+#          *        matches any single path component (does not cross /)
+#                   /home/*/untrusted  blocks /home/alice/untrusted
+#                                      but NOT /home/alice/work/untrusted
+#          **       matches zero or more path components (crosses /)
+#                   /home/ubuntu/**    blocks /home/ubuntu and everything beneath it
+#                   /home/**/secret    blocks /home/secret, /home/a/secret,
+#                                      /home/a/b/secret, etc.
+#          ?        matches exactly one character within a component
+#          [...]    character class within a component
+#        At most one ** per pattern is allowed; multiple ** is rejected at load time.
+#        $VAR and ~/ expansion is applied to deny entries before matching.
+#
+#        Deny entries also gate filesystem.rw_append and filesystem.ro_append:
+#        if any mount path in a tool's policy (or in the site-wide append lists)
+#        resolves to a path that matches a deny entry, the invocation is blocked
+#        even if $PWD itself is allowed.
+pwd:
+  allow: []
+  deny:
+    - /
+    - /home          # parent of all user home dirs — blocks bare /home
+    - $HOME          # blocks bare $HOME; /home/user/projects still reachable via allow
+    - /root          # root's home
+    - /tmp           # world-writable shared temp
+    - /var/tmp       # persistent shared temp
+
+# workspaces — registered project roots, managed by: sudo pshield workspace add / remove
+#
+# When pshield runs inside a registered workspace (i.e. $PWD is equal to or under
+# one of these paths), it loads per-project overrides from <root>/.pshield/config.yaml.
+# The schema is strict: unknown keys are rejected. Every option is listed in the
+# reference at the top of pshield's own .pshield/config.yaml.
+#
+# Registration is required to honor per-project config. If a ./.pshield/config.yaml
+# exists in an unregistered directory it is ignored (with a warning) — this
+# prevents a sandboxed tool from escalating its own privileges by dropping a
+# config file in its working directory.
+#
+# Workspaces must live under an entry in pwd.allow. They may nest (e.g. a
+# monorepo and one of its subprojects): a run uses the closest registered
+# workspace at or above the working directory, and only its config applies.
+# `workspace add` stores the real path (symlinks resolved). Every registered
+# workspace's <root>/.pshield/ is kept read-only in every sandbox that could
+# otherwise write it, so a tool can tamper neither with its own overrides nor
+# with those of a workspace nested inside (or enclosing) the one it runs in.
+#
+# workspaces:
+#   - /home/user/projects/myapp
+#   - /home/user/projects/other
+
+# When true, pshield prints debug info to stderr before launching the sandbox:
+#   - resolved profile path and binary
+#   - full bwrap command
+#   - reminder to check network allow/deny logs
+# It also streams the LD_PRELOAD trace and routine D-Bus traffic to the journal.
+#
+# Network logs: journalctl --user -u pshield-service -n 50
+debug: false
+
+# stop_timeout — how long a sandbox may keep running after pshield is asked to
+# stop it (Ctrl-C, SIGTERM, SIGHUP, SIGQUIT). When it runs out, pshield kills
+# every process in the sandbox. A Go duration between 1s and 1h; a profile's
+# own stop_timeout takes precedence. Default: 60s.
+# stop_timeout: 60s
+
+# workspace_hooks — false disables every workspace's commands[].hooks on this
+# machine, approved or not. Unset: enabled.
+# workspace_hooks: false
+
+# hooks_approved — managed by: sudo pshield workspace hooks allow. Do not edit by
+# hand. Hooks run unsandboxed on the host, so each rule needs an approval that
+# records a hash of the rule and of every file it locks.
+# hooks_approved:
+#   "/home/user/projects/myapp":
+#     - rule: "sha256:..."
+#       files: { compose.yaml: "sha256:..." }
+
+# workspace_actions — false disables every workspace's actions: on this machine,
+# approved or not; a command granted one does not launch. Unset: enabled.
+# workspace_actions: false
+
+# actions_approved — managed by: sudo pshield workspace actions allow. Do not edit
+# by hand. An action runs unsandboxed on the host at a sandboxed tool's request,
+# so each needs an approval recording a hash of its definition and of who may
+# call it (rule), and of every file it locks (files). The approved files are
+# kept in actions/ beside this file, and that copy is what runs.
+# actions_approved:
+#   "/home/user/projects/myapp":
+#     - rule: "sha256:..."
+#       files: { tools/build-image.sh: "sha256:... +x" }
+
+# action_copies_kept — how many earlier approved copies of each action to keep
+# after a new approval, so an action already running can still load its helpers.
+# 0 keeps only the current copy. Default: 3.
+# action_copies_kept: 3

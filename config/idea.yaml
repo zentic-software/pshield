@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# IntelliJ IDEA. pshield runs the `idea` command found on PATH (JetBrains
+# Toolbox's shell script, or a link to bin/idea of an unpacked tarball) with
+# the shared JetBrains profile, plus the mvn profile for the Maven repository
+# and Maven's hosts. Maven and Gradle builds inside the IDE get pshield's proxy
+# from the settings below, since neither reads the proxy variables.
+include: [jetbrains, mvn]
+
+filesystem:
+  rw:
+    # Gradle's dependency cache and wrapper distributions. The rest of
+    # ~/.gradle is not mounted: an init script in init.d/ or a JVM option in
+    # gradle.properties runs in every Gradle build on the host, so a
+    # dependency could otherwise plant code there. Gradle keeps its daemon
+    # registry and other state in the sandbox, for the run only.
+    - "$HOME/.gradle/caches"
+    - "$HOME/.gradle/wrapper"
+  ro:
+    # Gradle reads no proxy variables, only Java system properties, so
+    # without this its daemon has no route out. This adds pshield's proxy
+    # after the user's own gradle.properties.
+    - sandbox: "$HOME/.gradle/gradle.properties"
+      mode: append
+      content: |
+        systemProp.http.proxyHost=127.0.0.1
+        systemProp.http.proxyPort={{ proxy_port }}
+        systemProp.https.proxyHost=127.0.0.1
+        systemProp.https.proxyPort={{ proxy_port }}
+
+environment:
+  overwrite:
+    # IDEA's Maven import takes the -D options of MAVEN_OPTS, and nothing
+    # else gives it the proxy (it does not read ~/.mavenrc). The last option
+    # makes Maven 3.9's resolver use them. This replaces the user's own
+    # MAVEN_OPTS in the IDE.
+    MAVEN_OPTS: >-
+      -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={{ proxy_port }}
+      -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={{ proxy_port }}
+      -Daether.connector.http.useSystemProperties=true
+
+# include: does not carry port forwards over.
+forward_sandbox_to_host: [8080, 5000, 5173, 3000]

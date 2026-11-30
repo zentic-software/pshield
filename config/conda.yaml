@@ -1,0 +1,113 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+install:
+  method: function
+  # Appended to ~/.bashrc by `pshield aliases install`. Conda keeps its own
+  # activate and CONDA_EXE stays the real binary: conda's output rewrites that
+  # variable, so it cannot be what keeps conda sandboxed. Everything except
+  # activate and deactivate goes through pshield, so a new conda subcommand is
+  # sandboxed by default. _pshield_wrap_conda saves conda's shell function under
+  # a private name and defines conda() around it. It runs again before each
+  # prompt, because conda's init may come later in ~/.bashrc or be sourced
+  # again, and it can tell its own wrapper by the private name inside it.
+  function: |
+    _pshield_wrap_conda() {
+      local f
+      if f=$(declare -f conda); then
+        [[ $f == *_pshield_conda_orig* ]] && return 0
+        eval "_pshield_conda_orig ${f#conda}"
+      fi
+      conda() {
+        case "${1:-}" in
+          activate | deactivate)
+            if declare -f _pshield_conda_orig >/dev/null; then
+              _pshield_conda_orig "$@"
+            else
+              command conda "$@"
+            fi
+            ;;
+          install | update | upgrade | remove | uninstall)
+            pshield run conda "$@" || return
+            if declare -f __conda_activate >/dev/null; then
+              __conda_activate reactivate
+            fi
+            ;;
+          *)
+            pshield run conda "$@"
+            ;;
+        esac
+      }
+    }
+    _pshield_wrap_conda
+    if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
+      _pshield_pc_found=
+      for _pshield_pc in "${PROMPT_COMMAND[@]}"; do
+        [[ $_pshield_pc == _pshield_wrap_conda ]] && _pshield_pc_found=1
+      done
+      [[ -n $_pshield_pc_found ]] || PROMPT_COMMAND=(_pshield_wrap_conda "${PROMPT_COMMAND[@]}")
+      unset _pshield_pc _pshield_pc_found
+    else
+      case ";${PROMPT_COMMAND:-};" in
+        *";_pshield_wrap_conda;"*) ;;
+        *) PROMPT_COMMAND="_pshield_wrap_conda;${PROMPT_COMMAND:-}" ;;
+      esac
+    fi
+
+subcommand_bypass:
+  - '^(-{1,2}\S+\s+)*activate\b'
+  - '^(-{1,2}\S+\s+)*deactivate\b'
+
+network:
+  allow:
+    - "tcp://repo.anaconda.com:443"
+    - "tcp://*.anaconda.com:443"
+    - "tcp://conda.anaconda.org:443"
+    - "tcp://*.anaconda.org:443"
+    - "tcp://*.conda.io:443"
+    - "tcp://pypi.python.org:443"
+    - "tcp://pypi.org:443"
+    - "tcp://pythonhosted.org:443"
+    - "tcp://*.pythonhosted.org:443"
+
+filesystem:
+  rw:
+    # Current project directory (environment.yml, etc.)
+    - "$PWD"
+    # User-level conda metadata and package cache
+    - "$HOME/.conda"
+    # Conda installation directories (glob: silently skipped if absent).
+    # Writable because conda installs packages there: an environment, and the
+    # base environment that `conda init` usually puts on PATH, runs on the host
+    # once activated, as it would without pshield.
+    - "$HOME/miniconda*"
+    - "$HOME/anaconda*"
+    - "$HOME/mambaforge*"
+    - "$HOME/miniforge*"
+  ro:
+    # pip configuration (index URLs, trusted hosts, proxy overrides)
+    - "$HOME/.config/pip"
+    - "$HOME/.pip"
+    # System-wide conda installs (skipped if absent)
+    - "/opt/conda"
+    - "/opt/miniconda"
+    - "/opt/miniforge"
+    - "/usr/local/conda"
+    - "/usr/local/miniconda"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - SHELL
+    - USER
+    - LOGNAME
+    - LANG
+    - LC_ALL
+    - CONDA_*
+    - MAMBA_*
+    - XDG_CACHE_HOME
+    - REQUESTS_CA_BUNDLE
+    - SSL_CERT_FILE
+    - CURL_CA_BUNDLE
+    - PIP_*

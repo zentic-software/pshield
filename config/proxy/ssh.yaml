@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# Proxy tool: ssh (and scp, sftp, rsync over ssh, git over ssh, Ansible).
+# Enable with `proxy_tools: [ssh]` in a profile or a workspace's
+# .pshield/config.yaml.
+#
+# ssh ignores HTTP_PROXY/ALL_PROXY, so this prepends a ProxyCommand to the
+# sandbox's /etc/ssh/ssh_config: every connection goes through
+# `pshield-bridge connect`, i.e. the same network.allow check and log line as
+# any other connection. Hosts still need entries such as "*.example.internal:22".
+#
+# - ssh reads ~/.ssh/config first and the first value wins, so the user's own
+#   settings (ProxyJump, IdentityFile, User, ...) still apply; ProxyJump
+#   composes (the jump connection picks up this ProxyCommand).
+# - "Match all" ends the block, so the host file's lines after it (Debian
+#   starts with Include /etc/ssh/ssh_config.d/*.conf) apply to every host.
+# - In runs without pshield-bridge (share: [net]) the file is skipped.
+# - Tools that pass `ssh -F` skip the system config.
+filesystem:
+  ro:
+    - sandbox: /etc/ssh/ssh_config
+      mode: prepend
+      content: |
+        Host * !localhost !127.0.0.1
+            ProxyCommand {{ connect }} %h %p
+        Match all

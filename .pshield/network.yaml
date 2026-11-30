@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# Network hosts for this repository, included from config.yaml.
+# A bare host means tcp on port 443.
+append:
+  network:
+    allow:
+      - nextjs.org
+      - "*.nextjs.org"
+      - mantine.dev
+      - "*.mantine.dev"
+      - fonts.googleapis.com
+      - fonts.gstatic.com
+      - golang.org
+      - "*.golang.org"
+      - ziglang.org
+      - "*.ziglang.org"
+      - nodejs.org
+      - "*.nodejs.org"
+      - ubuntu.com
+      - "*.ubuntu.com"
+      - jetbrains.com
+      - "*.jetbrains.com"
+      - hashicorp.com
+      - "*.hashicorp.com"
+      - go.dev
+      - "*.go.dev"
+      - dl.google.com
+      - github.com
+      - "*.github.com"
+      - storage.googleapis.com
+      - claude.ai
+      - "*.claude.ai"
+      - anaconda.org
+      - "*.anaconda.org"
+      - rust-lang.org
+      - "*.rust-lang.org"

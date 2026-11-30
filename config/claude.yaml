@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+include:
+  - npm
+  - npx
+  - pnpm
+  - yarn
+  - conda
+  - conda-lock
+  - pip
+  - pip3
+  - uv
+  - go
+  - cargo
+  - make
+  - mvn
+
+# ssh, scp, rsync and git over SSH go through pshield (config/proxy/ssh.yaml);
+# hosts still need entries such as "*.example.internal:22".
+proxy_tools: [ssh]
+
+network:
+  allow:
+    - "tcp://api.anthropic.com:443"
+    - "tcp://platform.claude.com:443"
+    - "tcp://githubusercontent.com:443"
+    - "tcp://*.githubusercontent.com:443"
+    - "tcp://github.com:443"
+    - "tcp://*.github.com:443"
+    - "tcp://storage.googleapis.com:443"
+    - "tcp://*.datadoghq.com:443"
+    - "tcp://claude.ai:443"
+    - "tcp://*.claude.ai:443"
+    - "tcp://claude.com:443"
+    - "tcp://*.claude.com:443"
+    - "tcp://json.schemastore.org:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.claude"
+    # Claude's settings and account. file: true creates a missing one as a
+    # file, starting as {}: Claude cannot keep its settings in a directory, and
+    # rejects an empty file as a configuration error.
+    - host: "$HOME/.claude.json"
+      file: true
+      initial: "{}\n"
+  ro:
+    # Managed settings, where an administrator deploys them. Read-only, so it
+    # is skipped where absent: a missing rw path is created, and no user can
+    # create one under /etc, so Claude would not start at all.
+    - "/etc/claude-code"
+    - "$HOME/.local/bin"
+    - "/usr/bin/xdg-open"
+    - "/usr/bin/gdbus"
+    - "/usr/bin/gio"
+    - "$XDG_RUNTIME_DIR/dconf"
+    # Clipboard. Claude Code probes for `wl-copy` before falling back to its
+    # bundled arboard addon, so this single socket is all the copy path needs
+    # (wl-clipboard must be installed on the host). Deliberately NOT the X11
+    # route: arboard's wayland backend needs ext-data-control/wlr-data-control,
+    # which Mutter does not implement, so it would fall back to XWayland — and
+    # an X11 cookie grants keylogging and screen capture over every XWayland
+    # client on the display. Wayland grants none of that. Bind the socket file
+    # itself, never $XDG_RUNTIME_DIR, so there is no directory to hijack.
+    - "$XDG_RUNTIME_DIR/wayland-[0-9]"
+    # Let Claude detect it was installed via apt: it runs `dpkg -S /usr/bin/claude`,
+    # which needs the dpkg database. Without it, Claude misclassifies itself as a
+    # "native" install and warns "claude command at ~/.local/bin/claude missing or
+    # broken". os-release lets it identify the distro family (Debian).
+    - "/var/lib/dpkg"
+    - "/etc/os-release"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - TERM
+    - TERM_PROGRAM
+    - TERM_PROGRAM_VERSION
+    - COLORTERM
+    - FORCE_COLOR
+    - NO_COLOR
+    - TMUX
+    - TMUX_PANE
+    - BUN_OPTIONS
+    - ANTHROPIC_*
+    - CLAUDE_*
+    - XDG_RUNTIME_DIR
+    - XDG_CURRENT_DESKTOP
+    - XDG_SESSION_TYPE
+    - DBUS_SESSION_BUS_ADDRESS
+    - MCP_OAUTH_CALLBACK_PORT
+    # Selects the wl-copy clipboard branch. DISPLAY is deliberately absent:
+    # without it the arboard fallback cannot reach for X11 at all, so a missing
+    # wl-copy degrades to OSC 52 instead of silently opening an X11 connection.
+    - WAYLAND_DISPLAY
+
+dbus:
+  session:
+    talk:
+      - org.freedesktop.portal.Desktop

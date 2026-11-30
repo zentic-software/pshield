@@ -1,0 +1,508 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Profile schema"
+description: "Every field in a tool profile, with its type, validation rules, and whether include: inherits it."
+---
+
+A tool profile is one YAML file that sets the sandbox policy for one tool, such as npm, on the whole machine: the hosts
+it may connect to, the paths mounted into its sandbox, and the environment variables it receives. `pshield run npm`
+reads `/etc/pshield/npm.yaml` if it exists, and otherwise the default that ships with pshield in
+`/usr/share/pshield/npm.yaml`. Every field is optional.
+
+A project can change most of these fields for the runs started inside it, through a workspace config:
+`.pshield/config.yaml` at the project root, honoured once root registers the project. A profile therefore carries what
+the tool needs everywhere, and a workspace carries what one project adds. The fields a workspace may change are listed
+in [Workspace config](/docs/reference/workspace-config#permitted-fields).
+
+## `include`
+
+A list of other profiles to merge into this one, for a tool that runs other tools, such as `make` running npm and pip.
+Their hosts, mounts, variables, and the other fields listed below are added to this profile's. A field is carried over
+unless its section on this page says it is not.
+
+```yaml
+include:
+  - npm
+  - pip3
+```
+
+Each name resolves through the same two-directory lookup as a top-level profile. Depth is limited to 1: an included
+profile's own `include:` is ignored, which rules out cycles and bounds an audit to two files.
+
+Unioned, with duplicates removed: `network.allow`, `network.keep_proxy_env_on_share_net` (logical OR),
+`filesystem.{rw,ro,dev_bind}` (content mounts included), `environment.{allow,overwrite}`, `share`, `proxy_tools`, and
+the `dbus` talk/see/call lists. On an `environment.overwrite` key conflict the including profile wins.
+
+## `network`
+
+The hosts and ports the tool may connect to. The sandbox has no network route of its own, so every connection goes
+through `pshield-service`, the host process that checks it against this list and logs the decision.
+
+```yaml
+network:
+  allow:
+    - "tcp://*.npmjs.org:443" # hostname glob, one port
+    - "tcp://example.com:[80,443]" # port list
+    - "tcp://10.0.0.0/8:22" # CIDR range
+    - "udp://dns.example.internal:53" # UDP
+```
+
+| Field                         | Type       | Notes                                                |
+| ----------------------------- | ---------- | ---------------------------------------------------- |
+| `allow`                       | `[]string` | `[PROTO://]HOST[:PORTS]` entries, described below    |
+| `keep_proxy_env_on_share_net` | `bool`     | Only meaningful alongside `share: [net]` (see below) |
+
+### Allow entry syntax
+
+Each entry names a protocol, a host, and its ports. An entry without a scheme is TCP, and a TCP entry without a port
+allows port 443 only, so `*.npmjs.org`, `tcp://*.npmjs.org`, and `tcp://*.npmjs.org:443` are equivalent. UDP has no
+default port, so a `udp://` entry must name its ports. A TCP entry never allows UDP, and a UDP entry never allows TCP.
+Allowing both protocols for one host takes two entries.
+
+| Part     | Forms                             | Example                                        |
+| -------- | --------------------------------- | ---------------------------------------------- |
+| Protocol | none (TCP), `tcp://`, or `udp://` | `*.npmjs.org`, `udp://dns.example.internal:53` |
+| Host     | Hostname glob (`path.Match`)      | `*.npmjs.org`                                  |
+|          | IPv4 address or CIDR range        | `1.2.3.4`, `10.0.0.0/8:22`                     |
+|          | IPv6 address or range             | `2001:db8::1`, `[2001:db8::1]:22`              |
+| Ports    | None (TCP only: 443)              | `registry.example.internal`                    |
+|          | One port                          | `registry.example.internal:8443`               |
+|          | A list, which may contain ranges  | `dev.example.internal:[3000,8000-8100]`        |
+|          | Any port                          | `any.example.internal:*`                       |
+
+Ports are 1-65535, and a range must not be reversed. An IPv6 address or range needs brackets only when a port follows
+it: `udp://[2001:db8::/32]:[53,443]`.
+
+A hostname glob is matched against the target lowercased, with one trailing dot removed. An IP or CIDR entry matches
+only an IP-literal target, and a glob never matches an IP literal. `pshield-service` sees the name the tool asked for
+and never resolves a hostname to decide a match, so a CIDR entry never authorises a hostname.
+
+An invalid entry is a load-time error. A UDP entry without a port, for example:
+
+```text
+pshield: load policy for "dig": parse "/etc/pshield/dig.yaml": network.allow[0]: "udp://dns.example.internal": a udp:// entry needs a port (there is no default), e.g. "udp://dns.example.internal:53"
+```
+
+`pshield-service` never dials loopback, unspecified, link-local (including the `169.254.169.254` cloud metadata
+address), multicast, or broadcast addresses, whatever the list says. See
+[Forbidden destinations](/docs/concepts/default-deny#forbidden-destinations).
+
+### `keep_proxy_env_on_share_net`
+
+`keep_proxy_env_on_share_net` keeps pshield's proxy running for a tool that a workspace has placed in the host network
+namespace with `share: [net]`. Normally `pshield-bridge`, a relay inside the sandbox, serves as the tool's proxy and
+passes each connection through a unix socket, `proxy.sock`, to `pshield-service`. `share: [net]` removes both. This
+field has no effect on its own, because only a registered workspace may set `share: [net]`. When both are in effect, the
+bridge is launched, `proxy.sock` is mounted, and the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are
+injected, so tools that honour those variables still go through `pshield-service` and still appear in the log. The
+bridge then binds the host's loopback, so pshield picks an ephemeral free port for it. `include:` unions the flag with
+logical OR. See [`share: [net]` in a workspace](/docs/reference/workspace-config#net).
+
+## `filesystem`
+
+The host paths to bind-mount into the sandbox. The sandbox's filesystem starts empty, so a path in none of these lists
+does not exist for the tool.
+
+```yaml
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.npm"
+    - host: "$HOME/.config/agent-git-credentials"
+      sandbox: "$HOME/.git-credentials"
+    - host: "$HOME/.claude.json"
+      file: true
+      initial: "{}\n"
+  ro:
+    - "/usr/lib/node_modules"
+  dev_bind:
+    - "/dev/dri"
+```
+
+| Field      | bwrap flag   | Behaviour on a missing host path                              |
+| ---------- | ------------ | ------------------------------------------------------------- |
+| `rw`       | `--bind`     | Created as a directory, or as an empty file with `file: true` |
+| `ro`       | `--ro-bind`  | Skipped silently                                              |
+| `dev_bind` | `--dev-bind` | Skipped silently                                              |
+
+`dev_bind` is for device nodes, whose major and minor numbers must survive the bind. A plain bind would create a regular
+file.
+
+An entry takes one of three forms:
+
+- A scalar path, used as both the host source and the sandbox destination.
+- A `{host, sandbox}` mapping, which presents a host path at a different location inside the sandbox. `host` is
+  required, and `sandbox` defaults to `host`. Under `rw` it also takes `file: true` (see
+  [Files under rw](#files-under-rw)).
+- A content mount, valid only under `ro`, which places generated text at a sandbox path (see
+  [Content mounts](#content-mounts)).
+
+Unknown keys in a mapping are rejected at load time. `$VAR` and `~/` expansion applies to every form. `filepath.Glob`
+expansion (`*`, `?`, `[`) applies only to the scalar form, because a remap maps one explicit source to one explicit
+destination.
+
+Two guards check different sides of a remap. [`pwd.deny`](/docs/reference/config-yaml#pwd), the site-wide list of
+directories that must never be mounted, is checked against the host path, so a remap cannot bring a denied directory in
+under another name. The guard that keeps a workspace's `.pshield/` directory read-only is checked against the sandbox
+path.
+
+### Project paths
+
+A profile cannot know where a project is checked out, so two tokens stand for it at the start of an `rw` or `ro` path:
+
+| Token                  | Stands for                                                                             |
+| ---------------------- | -------------------------------------------------------------------------------------- |
+| `{project_root}`       | The root of the registered [workspace](/docs/concepts/workspaces) the tool runs in     |
+| `{project_root\|$PWD}` | The same, or the directory the tool started in when it runs in no registered workspace |
+
+```yaml
+filesystem:
+  rw:
+    - "{project_root|$PWD}/.pshield-local"
+```
+
+Outside a registered workspace, an entry that starts with `{project_root}` is skipped with a note. pshield replaces a
+token before any `$VAR` expansion, so the `$PWD` inside the braces is never expanded on its own. A project path is
+mounted at the same path in the sandbox, so it takes no separate `sandbox:`. It may not leave the project with `..`, use
+a glob, use `file:` or a content mount, or appear in `dev_bind`. The shipped profiles use
+`{project_root|$PWD}/.pshield-local` for global installs (see [Where installs go](/docs/guides/installs)).
+
+Every sandbox of a project can write the project, so a symlink there could have been planted by an earlier run. A
+project path that lies inside another read-write mount, such as `.pshield-local` inside the working directory, gets no
+mount of its own, so pshield never resolves a link in it on the host. Any other project path is opened from the project
+root one directory at a time without following symlinks, created if it is missing under `rw`, and mounted from what was
+opened, so a link cannot redirect the mount to a host directory. pshield refuses to start when it finds one.
+
+### Files under rw
+
+pshield creates a missing `rw` path before mounting it, as a directory, which suits a cache such as `~/.npm`. A tool
+that keeps its settings in a single file, as Claude does in `~/.claude.json`, needs a file there: a directory breaks the
+tool, in the sandbox and outside it. `file: true` makes pshield create a missing path as a file that only the user can
+read and write, empty unless `initial:` gives the text it starts with. Claude reads its file as JSON and rejects an
+empty one, so its profile sets `initial: "{}\n"`. `initial:` is never written over a file that exists. Both keys are
+valid only in the mapping form under `rw`, and the path may not contain a glob. pshield refuses to start when a
+directory already stands at the path. Remove it, and the next run creates the file. A symlink at the path is never
+followed when the file is created.
+
+### Content mounts
+
+A content mount places a file of generated text inside the sandbox, for example to add a line to a system config file
+without changing the host's copy. It is an `ro` entry with `content:`. pshield renders the text into a private file and
+ro-binds it at the `sandbox` path. The `ssh` proxy tool (see [`proxy_tools`](#proxy_tools)) uses one to route SSH
+through pshield:
+
+```yaml
+filesystem:
+  ro:
+    - sandbox: /etc/ssh/ssh_config
+      mode: prepend
+      content: |
+        Host * !localhost !127.0.0.1
+            ProxyCommand {{ connect }} %h %p
+        Match all
+```
+
+| Key       | Notes                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------- |
+| `sandbox` | Required. Absolute after `$VAR` and `~/` expansion, one file, no globs                            |
+| `mode`    | Required, with no default: `replace`, `prepend`, or `append`                                      |
+| `host`    | The host file combined by `prepend` and `append`. Defaults to `sandbox`. Not valid with `replace` |
+| `content` | A Go `text/template`, validated at load time                                                      |
+
+`replace` uses the rendered content alone. `prepend` and `append` join it to the host file with a newline between them,
+and a missing host file counts as empty. The host file is never modified. The rendered result may not exceed 64 KiB.
+
+| Function           | Expands to                                                                       |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `{{ connect }}`    | `<pshield-bridge path> connect`, a stdio relay used as `{{ connect }} HOST PORT` |
+| `{{ proxy_url }}`  | `http://127.0.0.1:<port>`, the value of `HTTP_PROXY`                             |
+| `{{ socks_url }}`  | `socks5h://127.0.0.1:<port>`, the value of `ALL_PROXY`                           |
+| `{{ proxy_port }}` | The bridge's port inside the sandbox                                             |
+| `{{ days_ago N }}` | The date N days ago, as `YYYY-MM-DD`                                             |
+| `{{ env "NAME" }}` | The host's value of `NAME`, as in [`environment.overwrite`](#environment)        |
+
+The four proxy functions also work in [`environment.overwrite`](#environment) values. They exist only while
+`pshield-bridge` runs. In a run without it (`share: [net]` without `keep_proxy_env_on_share_net`), an entry that uses
+one is skipped with a note on stderr. An entry is also skipped with a note when its destination does not exist on the
+host and its parent directory is mounted from the host, because bubblewrap cannot create a mount point inside that bind.
+
+<Callout kind="security" title="prepend and append read a host file">
+  Their `host` path is copied into the sandbox, so it passes the same `pwd.deny` and runtime-directory checks as an
+  `ro` mount. A content mount cannot read a file that an ordinary mount could not.
+</Callout>
+
+Content mounts are valid only under `filesystem.ro`. Under `rw` or `dev_bind` they are a load-time error, and the
+site-wide `ro_append` list does not accept them. `include:` unions them like other mounts. A registered workspace may
+add them under `append:` or `overwrite:`, and there `sandbox` may also use `{project_root}`.
+
+The block above ends with `Match all` because the host's own `ssh_config` follows it, and Debian's starts with
+`Include /etc/ssh/ssh_config.d/*.conf`. Without `Match all`, those lines would be read as part of the
+`Host * !localhost` block. See [SSH](/docs/concepts/default-deny#ssh) for how the result behaves.
+
+## `proxy_tools`
+
+`proxy_tools` enables helpers that route clients which ignore `HTTP_PROXY`, such as ssh, through pshield's proxy. Each
+helper is a file, `proxy/<name>.yaml`, which pshield looks for in `/etc/pshield` first and then in `/usr/share/pshield`,
+the same lookup as profiles. One ships with pshield:
+
+| Name  | What it does                                                                                    |
+| ----- | ----------------------------------------------------------------------------------------------- |
+| `ssh` | Prepends a `ProxyCommand` to `/etc/ssh/ssh_config`, for ssh, scp, sftp, rsync, and git over SSH |
+
+```yaml
+proxy_tools: [ssh]
+```
+
+A proxy-tool file may contain only `filesystem.ro` content mounts. It cannot list hosts, mount host paths, or pass
+environment variables through, and its templates have no `env` function. Enabling one therefore never widens what the
+sandbox can reach: each host still needs a `network.allow` entry, such as `*.example.internal:22` for SSH. `include:`
+unions the lists, and a workspace may set `proxy_tools` under `append:` or `overwrite:`.
+
+## `environment`
+
+The environment variables the tool receives. The sandbox starts with no variables, so `allow` passes matching host
+variables through and `overwrite` sets fixed values.
+
+```yaml
+environment:
+  allow:
+    - PATH
+    - NODE_*
+  overwrite:
+    npm_config_before: "{{ days_ago 7 }}"
+    AGENT_DIR: '{{ env "XDG_RUNTIME_DIR" }}/agent'
+    MAVEN_OPTS: "-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={{ proxy_port }}"
+```
+
+| Field       | Type                | Notes                                                          |
+| ----------- | ------------------- | -------------------------------------------------------------- |
+| `allow`     | `[]string`          | `path.Match` globs against variable names                      |
+| `overwrite` | `map[string]string` | Set unconditionally after the allow pass, so it beats the host |
+
+An `overwrite` key need not appear in `allow`. A value may also contain the [project path tokens](#project-paths), which
+pshield replaces with the path. Values are Go `text/template` strings with these functions:
+
+| Function           | Expands to                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `{{ days_ago N }}` | The date N days ago, as `YYYY-MM-DD`                                                 |
+| `{{ env "NAME" }}` | The host's value of `NAME` when pshield starts. If `NAME` is unset, the launch fails |
+| `{{ proxy_port }}` | The bridge's port inside the sandbox                                                 |
+| `{{ proxy_url }}`  | `http://127.0.0.1:<port>`, the value of `HTTP_PROXY`                                 |
+| `{{ socks_url }}`  | `socks5h://127.0.0.1:<port>`, the value of `ALL_PROXY`                               |
+| `{{ connect }}`    | `<pshield-bridge path> connect`, a stdio relay used as `{{ connect }} HOST PORT`     |
+
+Templates are validated at load time and evaluated at launch, so the date is current on every invocation. `env` builds a
+value from the host environment without passing the variable itself through. Above, `AGENT_DIR` gets the host's runtime
+directory while `XDG_RUNTIME_DIR` stays out of the sandbox. `env` reads only the name it is given, so it exposes no more
+than adding that name to `allow` would.
+
+The proxy functions are for tools that take a proxy only from a variable of their own, as Maven takes Java options from
+`MAVEN_OPTS`. In a run without `pshield-bridge` (`share: [net]` without `keep_proxy_env_on_share_net`), a variable whose
+value uses one is not set, and pshield prints a note on stderr.
+
+<Callout kind="note" title="$VAR is not expanded in values">
+  A `$` in a value reaches the tool as written, because `$` is ordinary in values: a password hash such as
+  `$2y$10$...`, a `PS1` whose `$PWD` the sandbox's shell should expand, `$schema` in JSON. Use `{{ env "NAME" }}` for
+  the host's value. pshield warns when a value starts with `$NAME` (alone, or followed by `/` or `:`), which is the
+  shape of a path built from a variable. To keep such a value literal and silence the warning, write the dollar sign as
+  `{{ "$" }}`.
+</Callout>
+
+`allow: ["*"]` forwards the entire host environment and defeats the layer. A tool profile accepts it, and a
+[workspace config rejects it](/docs/reference/workspace-config#environment).
+
+`PSHIELD` is set to `1` in every sandbox, after every other variable, so `overwrite: {PSHIELD: ...}` is a load error. A
+subcommand that matches `subcommand_bypass` runs outside the sandbox and does not get it.
+
+## `subcommand_bypass`
+
+```yaml
+subcommand_bypass:
+  - '^activate\b'
+```
+
+Patterns for subcommands that must run outside the sandbox, such as `conda activate`, which has to change the calling
+shell. Each is a Go regular expression matched against `strings.Join(toolArgs, " ")`. On a match pshield skips
+bubblewrap entirely and execs the real binary with the full host environment. An invalid expression is a load-time
+error.
+
+Anchor each pattern with `^` so it matches the subcommand position and not an argument. `^(-{1,2}\S+\s+)*activate\b`
+tolerates boolean flags before the subcommand.
+
+Not inherited by `include:`.
+
+## `args.forced_append`
+
+Arguments that pshield adds to matching invocations of the tool, so that a safety flag, such as npm's `--before` date
+limit, applies without anyone having to type it.
+
+```yaml
+args:
+  forced_append:
+    - subcommands: [install, i]
+      when: '^install\b'
+      skip_if_present: "--before"
+      append:
+        - "--before={{ days_ago 7 }}"
+```
+
+| Field             | Type       | Behaviour                                                                        |
+| ----------------- | ---------- | -------------------------------------------------------------------------------- |
+| `subcommands`     | `[]string` | Exact, case-sensitive match against the first positional arg (flags are skipped) |
+| `when`            | `string`   | Go regex against the joined args. If both fields are set, both must match        |
+| `skip_if_present` | `string`   | Suppresses the rule if an arg equals it or starts with `<value>=`                |
+| `append`          | `[]string` | `text/template` strings, with `days_ago N` and `env "NAME"` available            |
+
+Forced arguments go after the user's arguments, so they win for tools with last-occurrence semantics.
+
+For a tool that takes a spaced value before the subcommand (`--workspace foo install`), `subcommands` matching sees
+`foo`. Use `when` for such a tool.
+
+Not inherited by `include:`.
+
+## `entrypoint`
+
+```yaml
+entrypoint:
+  - bash
+  - "-c"
+  - 'source "$NVM_DIR/nvm.sh" && nvm "$@"'
+  - nvm
+```
+
+The program executed inside the sandbox, in place of the binary named by the profile. `entrypoint[0]` is resolved on the
+host `PATH`. The remaining elements are fixed arguments placed before the user's arguments and before any
+`forced_append`.
+
+It exists to sandbox tools that are shell functions with no binary of their own. The entrypoint binary and everything it
+invokes must exist in the sandbox, which the site-wide `ro_append` of `/usr`, `/bin`, `/lib`, and `/etc/ssl` usually
+satisfies.
+
+The override applies to the bypass path too, so a `subcommand_bypass` match execs the entrypoint, unsandboxed.
+`entrypoint[0]` must be non-empty. Not inherited by `include:`.
+
+## `install`
+
+```yaml
+install:
+  method: exe_var
+  var: MYTOOL_EXE
+```
+
+| `method`          | Writes                                  | Required extra field |
+| ----------------- | --------------------------------------- | -------------------- |
+| `alias` (default) | `alias TOOL="pshield run TOOL"`         | none                 |
+| `exe_var`         | A shim symlink plus `export VAR=<shim>` | `var`                |
+| `function`        | The `install.function` block, verbatim  | `function`           |
+
+How `pshield aliases install` hooks the tool into the user's shell, which controls only what it writes to `~/.bashrc`. A
+shim is a symlink to the `pshield` binary that runs the tool sandboxed when invoked. See
+[Shell-integrated tools](/docs/guides/shell-tools). Not inherited by `include:`.
+
+## `forward_sandbox_to_host` / `forward_host_to_sandbox`
+
+```yaml
+forward_sandbox_to_host: [3000, 3100]
+forward_host_to_sandbox: [5432, 6379]
+```
+
+Ports to relay between the host's loopback and the sandbox's own loopback, which are separate because the sandbox has
+its own network namespace. Both are lists of TCP ports, 1024 to 65535. A privileged port or a value above 65535 is a
+load-time error.
+
+`forward_sandbox_to_host` makes ports the sandboxed tool listens on reachable at the host's `127.0.0.1`.
+`forward_host_to_sandbox` does the reverse. A port may not appear in both, because both would need the same in-sandbox
+listener. The check runs at load time and again after workspace overrides.
+
+Neither is inherited by `include:`, because port forwarding belongs to how one tool is deployed and does not compose
+across tools. A registered workspace may override both, which is the usual place to declare them. See
+[Loopback forwarding](/docs/guides/port-forwarding).
+
+## `share`
+
+```yaml
+share: [ipc]
+```
+
+Namespaces to leave shared with the host. pshield unshares `net`, `pid`, `uts`, and `ipc` by default.
+
+| Value | Effect                     | Needed for                                        |
+| ----- | -------------------------- | ------------------------------------------------- |
+| `ipc` | Host IPC reachable         | X11 MIT-SHM rendering                             |
+| `uts` | Host hostname visible      | Tools that read the hostname                      |
+| `pid` | Rejected in a tool profile | Workspace configs only (attach to host processes) |
+| `net` | Rejected in a tool profile | Workspace configs only                            |
+
+`pid` and `net` are load-time errors in a profile. A registered workspace may set either for its own runs, because its
+trust anchor is a root-owned registration. See [`share: [pid]`](/docs/reference/workspace-config#pid) and
+[`share: [net]`](/docs/reference/workspace-config#net). An IDE needs `pid` only to attach to processes started outside
+it. Debugging and profiling what it starts itself work without it.
+
+## `dbus`
+
+```yaml
+dbus:
+  session:
+    talk:
+      - org.freedesktop.portal.OpenURI
+    see:
+      - org.freedesktop.portal.Desktop
+    call:
+      - org.freedesktop.portal.OpenURI.OpenURI
+  system:
+    talk:
+      - org.bluez
+```
+
+The D-Bus services the tool may reach, enforced by an `xdg-dbus-proxy` filter mounted in place of the real bus socket.
+Two optional sub-sections, `session` and `system`, each with `talk` (send and receive), `see` (introspect only), and
+`call` (specific methods). Requires `xdg-dbus-proxy` on the host.
+
+With no section, the sandbox has no bus socket. With an empty section (`dbus: { session: {} }`), the bus is mounted and
+every message is filtered. See [GUI applications](/docs/guides/gui-apps#d-bus).
+
+## `stop_timeout`
+
+```yaml
+stop_timeout: 5m
+```
+
+How long the sandbox may keep running after pshield is asked to stop it, by Ctrl-C, `SIGTERM`, `SIGHUP`, or `SIGQUIT`.
+When it runs out, pshield kills every process in the sandbox and exits 137. The value is a duration such as `90s` or
+`5m`, between `1s` and `1h`. Without it, the site-wide [`stop_timeout`](/docs/reference/config-yaml#stop_timeout)
+applies, then `60s`. A tool that saves state on exit, such as an IDE, needs a longer one. See
+[Stopping a sandbox](/docs/reference/cli#stopping-a-sandbox) for what happens in that time.
+
+Not inherited by `include:`.
+
+## Validation summary
+
+These are fatal at profile load, before any sandbox is built:
+
+- A `network.allow` entry with a scheme other than `tcp://` or `udp://`, a `udp://` entry without a port, a reversed
+  range or a port outside 1-65535, or an IPv6 address followed by a port without brackets.
+- A `proxy_tools` name containing `/`, `\`, or `.`. A missing proxy tool, or one that contains anything but content
+  mounts, fails when the sandbox starts.
+- An invalid `subcommand_bypass` or `args.forced_append.when` regular expression.
+- An unparseable `text/template` in `environment.overwrite`, `append`, or a content mount, or an unknown function in
+  one.
+- A port below 1024 or above 65535 in either forwarding list.
+- The same port in both forwarding lists.
+- `net` or `pid` in a tool profile's `share`, or any value other than `uts` and `ipc`.
+- An `install.method` other than `alias`, `exe_var`, or `function`, `exe_var` without `var`, or `function` without
+  `function`.
+- A project path token anywhere but the start of an `rw` or `ro` path, or in a remap, a `file:` entry, a content mount,
+  or `dev_bind`, or followed by `..` or a glob.
+- `PSHIELD` as an `environment.overwrite` key.
+- An empty `entrypoint[0]`.
+- A `stop_timeout` that is not a duration, or is outside `1s`-`1h`.
+- An unknown key, at any depth, since a misspelled key would otherwise be ignored without a word.
+- A content mount outside `filesystem.ro`, without `mode`, with a glob in `sandbox`, or with `host` under
+  `mode: replace`.
+
+## Where to go next
+
+- [Adding a tool](/docs/guides/adding-a-tool): writing a new profile from these fields, step by step.
+- [Profiles](/docs/concepts/profiles): where profiles are looked up and how `include:` combines them.
+- [Workspace config](/docs/reference/workspace-config): how a registered project changes these fields for its own runs.

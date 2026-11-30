@@ -1,0 +1,161 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Command hooks"
+description:
+  "Running approved host commands before and after a sandboxed command, such as starting the database a test suite
+  needs."
+---
+
+A command hook is a command that pshield runs on the host, outside the sandbox, before or after a particular sandboxed
+command line. A typical pair starts a database container that the sandboxed tool connects to and stops it again.
+
+Hooks are declared in a project's workspace config, `.pshield/config.yaml` and the files it includes, which pshield
+reads only for a project that root has registered. They hang off a command rule, an entry under `commands:` that applies
+to the command lines matching its `match:` pattern (see
+[command rules](/docs/concepts/workspaces#how-do-command-rules-scope-an-override)). Hooks run with the user's full
+access, so a hook runs only after root approves a hash of its rule and of every file it depends on.
+
+```yaml
+# .pshield/commands.yaml
+commands:
+  - match: "npm run dev"
+    hooks:
+      lock: [compose.yaml]
+      pre:
+        - run:
+            [
+              docker,
+              compose,
+              -f,
+              "{locked:compose.yaml}",
+              --project-directory,
+              "{project_root}",
+              --env-file,
+              "{project_root}/.pshield/compose.env",
+              up,
+              -d,
+              db,
+            ]
+          timeout: 2m
+      post:
+        - run:
+            [
+              docker,
+              compose,
+              -f,
+              "{locked:compose.yaml}",
+              --project-directory,
+              "{project_root}",
+              --env-file,
+              "{project_root}/.pshield/compose.env",
+              down,
+            ]
+```
+
+This rule matches `npm run dev` exactly. Before the sandbox starts, the `pre` hook brings up the `db` service that the
+dev server connects to, and after the sandbox exits, the `post` hook takes it down. `lock:` lists files whose content
+the approval covers, and `{locked:compose.yaml}` stands for a checked copy of that file, explained
+[below](#why-does-a-hook-read-a-snapshot-of-its-locked-files). `{project_root}` is the absolute path of the project, so
+the committed file works in any checkout.
+
+## How is a hook approved?
+
+```bash
+pshield workspace hooks list               # each rule with hooks, and whether it would run now
+sudo pshield workspace hooks allow         # review every rule's hooks and locked files, then approve
+```
+
+`allow` prints each rule with hooks, each command with the binary it runs, and each locked file with its size and hash.
+It then records a hash of each rule's `match:` patterns and `hooks:` section, and of each locked file, in
+`/etc/pshield/config.yaml`.
+
+When a command matches a rule with hooks, pshield checks both hashes before anything runs. A rule whose `match:`
+patterns or `hooks:` section is new or edited, or a locked file that changed (its execute bit included), disappeared, or
+became a symlink, refuses the launch with a message that names the rule and the file. A locked file must be a regular
+file of at most 1 MiB, reached without symlinks, or it cannot be approved. pshield checks only the matched rule, so
+editing `compose.yaml` all day never blocks `npm` or `git`. Comments, formatting, and the file the rule sits in are not
+part of the hash.
+
+`workspace remove` and `workspace prune` delete the workspace's approvals. `workspace_hooks: false` in
+`/etc/pshield/config.yaml` turns hooks off on the whole machine, and a command whose rule has hooks then refuses to
+launch.
+
+## Hook fields
+
+| Field     | Meaning                                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------------- |
+| `run`     | The argv, a list. A string is an error, so a shell is always written out: `[bash, -c, "..."]`        |
+| `lock`    | Files the hooks depend on, relative to the workspace root (also allowed once per rule under `hooks`) |
+| `env`     | Literal variables set on top of the user's environment (`PSHIELD_*` names are reserved)              |
+| `cwd`     | Working directory, absolute or `{project_root}/...` (default: the workspace root)                    |
+| `timeout` | How long the hook may run before it is killed, `1s` to `1h` (default `5m`)                           |
+
+pshield resolves a bare command name in `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` only. It never
+searches the user's `PATH`, which usually holds directories that a sandbox may be granted write access to, such as
+`~/.local/bin` and `node_modules/.bin`. Anything else is named by absolute path, as `{project_root}/...`, or as
+`{locked:PATH}`. A file in `.pshield/` named by a `run` argument, such as a hook script kept there, is locked
+automatically.
+
+A program inside the workspace must be in `.pshield/` or run as `{locked:PATH}`. A sandboxed tool can usually write the
+rest of the project, so it could rewrite such a program before the hook runs it on the host. pshield refuses to load a
+config whose `run` names any other file in the workspace as the program.
+
+## Why does a hook read a snapshot of its locked files?
+
+A sandbox that runs at the same time, or the run's own sandbox before a post hook, can rewrite a locked file after the
+launch check. pshield therefore reads each locked file once at launch, hashes those exact bytes, and copies them to a
+directory under `$XDG_RUNTIME_DIR/pshield/` that no sandbox can mount. `{locked:PATH}` in a `run` argument or an `env`
+value stands for that copy. Pre and post hooks share it, so `down` reads the file that `up` read, even if the tool
+rewrote the original in between.
+
+A hook that reads the original path, such as `make` reading its Makefile, gets the launch check and nothing more. Use
+`{locked:PATH}` wherever the command takes the file as an argument.
+
+A lock covers the listed files and not the files they load. Docker Compose loads several implicitly:
+
+- Without `-f`, it also loads `compose.override.yaml`.
+- Without `--env-file` pointing at a locked file, it reads `.env` from the project directory and the working directory
+  and interpolates it into the Compose file.
+- Every file reached through `include:` or `extends: {file: ...}` needs its own lock.
+
+A service's `env_file:` only sets the container's environment and cannot widen host access, so it needs no lock.
+
+## In what order do hooks and the tool run?
+
+1. The config, the working directory policy, the approval of any granted actions, and the hook approval are checked
+   first, so a refused launch runs no hook.
+2. The pre hooks run in order. One that fails, times out, or is interrupted stops the launch, and pshield exits with its
+   code.
+3. The tool runs in its sandbox. A command that the profile's `subcommand_bypass` sends straight to the real binary,
+   outside any sandbox, gets its hooks all the same.
+4. The post hooks run in order once the sandbox has exited and pshield has released the run, even when the tool failed.
+   A failing post hook is reported, and pshield still exits with the tool's code.
+
+Hooks keep the terminal, so a hook may prompt for input, and Ctrl-C reaches it. A `SIGKILL` of pshield runs no post
+hooks.
+
+## What does a hook receive?
+
+A hook inherits the user's environment, plus its `env:` values and these variables:
+
+| Variable               | Value                                                       |
+| ---------------------- | ----------------------------------------------------------- |
+| `PSHIELD_HOOK`         | `pre` or `post`                                             |
+| `PSHIELD_TOOL`         | The profile name                                            |
+| `PSHIELD_RULE`         | The matched pattern                                         |
+| `PSHIELD_PROJECT_ROOT` | The workspace root                                          |
+| `PSHIELD_RUN`          | The run ID that the logs show, never the run's secret token |
+| `PSHIELD_EXIT_CODE`    | The tool's exit code, in post hooks only                    |
+
+Every hook and every refusal is logged as a [`HOOK` record](/docs/reference/logging#hook-records).
+
+Hooks may sit in any workspace config file, `config.yaml` or a file it lists under `include:`. A rule normally also
+changes the policy with `append:` or `overwrite:` sections, but a rule that carries only hooks is valid.
+
+## Where to go next
+
+- [Workspace actions](/docs/guides/actions): host jobs that the sandboxed tool triggers itself, under a similar
+  approval.
+- [Workspace config](/docs/reference/workspace-config#commands): the pattern syntax of `match:`.
+- [Log format](/docs/reference/logging#hook-records): the fields of a `HOOK` record.

@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# pshield .deb pre-removal. Undo the `systemctl --global enable` done in
+# postinst so the user unit's enable symlinks don't dangle after the unit file
+# is deleted. Left running user sessions stop the service on their next logout/
+# login; we don't try to reach into live sessions from root.
+set -e
+
+case "$1" in
+  remove|deconfigure)
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --global disable pshield-service.service >/dev/null 2>&1 || true
+    fi
+    # Unload the AppArmor profile before dpkg removes the file underneath it.
+    if command -v apparmor_parser >/dev/null 2>&1 && [ -f /etc/apparmor.d/pshield-service ]; then
+      apparmor_parser -R /etc/apparmor.d/pshield-service >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+
+exit 0

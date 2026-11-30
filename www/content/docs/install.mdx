@@ -1,0 +1,207 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Installation"
+description: "Install pshield from a package or from source, start its service, and install the shell hooks."
+---
+
+pshield consists of three binaries and a set of profiles. A profile is a YAML file that lists the hosts, paths, and
+environment variables one tool may use. A package installs the binaries and the default profiles pshield ships for
+supported tools, called vendor profiles.
+
+- `pshield` is the command that starts a tool. The shell hooks installed below make `npm` an alias for
+  `pshield run npm`. It loads the tool's profile and, inside a registered project, the project's own config, builds the
+  bubblewrap sandbox from them, and starts the tool inside it. It also manages allowed directories, registered projects,
+  and shell hooks.
+- `pshield-bridge` runs inside each sandbox, which has no network of its own. It acts as the tool's HTTP and SOCKS5
+  proxy and passes every connection out through a unix socket to `pshield-service`, attaching a secret token that
+  identifies the run. It also carries ports forwarded between the host and the sandbox, in both directions.
+- `pshield-service` runs on the host as a systemd `--user` service. It checks each connection against the tool's policy,
+  opens the allowed ones, refuses the rest, and logs every decision to the journal.
+
+## Prerequisites
+
+pshield runs on Linux. An alternate backend for macOS is under development.
+
+| Requirement               | Why                                                               |
+| ------------------------- | ----------------------------------------------------------------- |
+| Linux kernel 5.x or newer | Unprivileged user namespaces                                      |
+| bubblewrap 0.6.0+         | Builds the sandbox                                                |
+| systemd user session      | Runs `pshield-service`                                            |
+| `xdg-dbus-proxy`          | Only for profiles that grant D-Bus access (in practice, GUI apps) |
+| Go 1.22+ and Zig          | Only to build from source                                         |
+
+Root is required to install pshield, and afterwards only to change files under `/etc/pshield`.
+
+## Install from a release
+
+Each tagged release publishes a `.deb` and a portable tarball for amd64, arm64, and riscv64. Both lay down identical
+files. The tarball also runs on musl hosts such as Alpine, because it ships the trace library, which debug mode preloads
+into a tool to record what it opens, built for both glibc and musl, and `install.sh` picks the matching one. The
+examples use amd64.
+
+The [download page](/download/) shows the current version, with its files and checksums. Set that version once, then
+download the package and verify it:
+
+```bash
+VERSION="x.y.z" # the current version, from the download page
+BASE="https://pshield.zenticsoftware.com/releases/v$VERSION"
+
+wget "$BASE/pshield_${VERSION}_amd64.deb"
+wget "$BASE/SHA256SUMS"
+
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+<Callout kind="warning" title="A checksum is a transfer check">
+  `SHA256SUMS` proves the file arrived intact. It does not prove who produced it, because anyone able to serve the
+  artifact can serve a matching checksum file. Building from source, after reading the source, removes the dependency
+  on the download path.
+</Callout>
+
+Then install one of the two:
+
+```bash
+# Debian or Ubuntu: pulls in bubblewrap and xdg-dbus-proxy
+sudo apt install "./pshield_${VERSION}_amd64.deb"
+
+# Any other Linux: install bubblewrap yourself first
+tar xzf "pshield-v$VERSION-linux-amd64.tar.gz"
+sudo "./pshield-v$VERSION-linux-amd64/install.sh"
+```
+
+The `.deb` installs under `/usr`, as a Debian package must. The tarball and a build from source install under
+`/usr/local`, which stays free for software that no package manager tracks:
+
+| Files                                  | `.deb`                  | Tarball and source            |
+| -------------------------------------- | ----------------------- | ----------------------------- |
+| The three binaries                     | `/usr/bin`              | `/usr/local/bin`              |
+| Vendor profiles and the trace library  | `/usr/share/pshield`    | `/usr/local/share/pshield`    |
+| systemd user unit                      | `/usr/lib/systemd/user` | `/usr/local/lib/systemd/user` |
+| AppArmor profile                       | `/etc/apparmor.d`       | `/etc/apparmor.d`             |
+| Site configuration and edited profiles | `/etc/pshield`          | `/etc/pshield`                |
+
+The docs show the `.deb` paths, and `pshield version` prints the vendor directory of the installed build. Each binary is
+built for its own layout, so the two kinds of install cannot be mixed on one machine: the `.deb` refuses to install over
+a `/usr/local` copy, and the tarball and `make install` refuse while the package is installed. The `.deb` and the
+tarball enable the service for every user. After `make install`, `command make enable` enables it for the current user.
+
+A fresh install seeds `/etc/pshield/config.yaml` only if it is absent, so an upgrade never overwrites the site
+configuration. The `.deb` marks the AppArmor profile as a configuration file, so an upgrade asks before replacing a copy
+edited on the machine. Put local AppArmor rules in `/etc/apparmor.d/local/pshield-service`, which the profile includes.
+
+## Build from source
+
+```bash
+sudo apt install bubblewrap xdg-dbus-proxy   # Debian / Ubuntu
+sudo dnf install bubblewrap xdg-dbus-proxy   # Fedora / RHEL
+# plus Go and Zig (https://ziglang.org/download/) on PATH (Zig builds the trace library)
+
+make build
+sudo make install
+command make enable
+```
+
+<Callout kind="note" title="Why `command make`">
+  Once the shell hooks below are installed, `make` itself runs sandboxed. `enable` and `disable` call `systemctl --user`,
+  so they run as `command make <target>` to bypass the alias. The sandbox withholds the user systemd bus, because access
+  to it would let any sandboxed tool stop `pshield-service`. `sudo make install` and `sudo make uninstall` bypass the
+  alias already, because a shell alias does not expand after `sudo`. Run inside a sandbox, each of these targets stops
+  and prints the command to run outside it. `make build` and `make test` run normally through the sandbox.
+</Callout>
+
+## Start the service
+
+The package enables the user service for every account on the machine with `systemctl --global enable`, which takes
+effect at the next login. To start it in the current session:
+
+```bash
+systemctl --user start pshield-service
+pshield-service --health-check
+```
+
+### AppArmor on Ubuntu 24.04 and later
+
+Where `kernel.apparmor_restrict_unprivileged_userns=1` is set, a user service that builds its own mounts falls under the
+kernel's restrictive default `unprivileged_userns` profile. `pshield-service` then cannot `connect()` to the
+bind-mounted sockets that carry forwarded ports, and port forwarding fails with a disconnected-path error.
+
+The packages ship `/etc/apparmor.d/pshield-service`, which replaces that confinement with a profile that grants
+`userns`, carries `flags=(attach_disconnected)`, and confines writes to `/run/user/*/pshield` and `/tmp`. The result is
+stricter than the unit directives it replaces. `postinst` loads it with `apparmor_parser -r`. Both steps are
+best-effort, and hosts without AppArmor skip them silently.
+
+## Install the shell hooks
+
+```bash
+pshield aliases install
+source ~/.bashrc
+```
+
+This needs no root. It rewrites a marker-delimited block in `~/.bashrc` and, for tools that need one, creates a shim, a
+symlink to `pshield` named after the tool, in `~/.local/share/pshield/bin`. The command is idempotent and replaces the
+block in place. Re-run it after an upgrade to pick up newly installed profiles.
+
+The block is written for bash. `--rc-file PATH` writes it to another file, but the `function` method below relies on
+bash.
+
+What it writes depends on how each profile asks to be installed, set by its `install.method` field:
+
+| Method     | What it writes                    | Used for                        |
+| ---------- | --------------------------------- | ------------------------------- |
+| `alias`    | `alias npm="pshield run npm"`     | Plain binaries (npm, pip, curl) |
+| `exe_var`  | A shim plus `export MYTOOL_EXE=…` | Tools with a shell function     |
+| `function` | A verbatim shell function block   | Tools that are only a function  |
+
+An alias shadows the binary in interactive shells only. `command npm` or the binary's full path runs the real tool
+without a sandbox. See [Shell-integrated tools](/docs/guides/shell-tools) for the other two methods.
+
+## Profiles that ship
+
+Twenty-one vendor profiles are installed to `/usr/share/pshield` (`/usr/local/share/pshield` from the tarball or
+source). All use the `alias` method except the two noted.
+
+| Profile                      | Notes                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------- |
+| `npm`, `npx`, `pnpm`, `yarn` | Node package managers                                                        |
+| `pip`, `pip3`, `uv`          | Python package managers                                                      |
+| `conda`                      | `function` method                                                            |
+| `conda-lock`                 | Plain binary                                                                 |
+| `nvm`                        | `function` method, run through bash because nvm has no binary                |
+| `go`, `mvn`, `cargo`, `make` | Build tools. `make` combines the profiles of the tools it runs               |
+| `jetbrains`                  | What every JetBrains IDE needs: display, D-Bus, and the host's IPC namespace |
+| `idea`                       | IntelliJ IDEA, through `include: [jetbrains, mvn]`, plus Gradle's caches     |
+| `pycharm`                    | PyCharm, through `include: [jetbrains]`                                      |
+| `goland`                     | GoLand, through `include: [jetbrains, go]`                                   |
+| `clion`                      | CLion, through `include: [jetbrains]`                                        |
+| `rustrover`                  | RustRover, through `include: [jetbrains, cargo]`                             |
+| `claude`                     | AI agent. Combines the profiles of thirteen package managers and build tools |
+
+`pshield aliases list` prints the set actually installed on the machine, including any profile added to `/etc/pshield`.
+
+## Verify
+
+```bash
+pshield version               # also prints the vendor profile directory in use
+pshield-service --health-check
+pshield aliases list          # profiles found, and each one's install method
+```
+
+## Uninstall
+
+```bash
+pshield aliases uninstall     # removes the ~/.bashrc block and any shims
+sudo apt remove pshield       # the .deb
+sudo ./install.sh --uninstall # the tarball, from its unpacked directory
+sudo make uninstall           # a build from source
+```
+
+`/etc/pshield` is left in place, because it holds local overrides and registrations, which are not package files.
+
+## Where to go next
+
+- [Quickstart](/docs/quickstart): allow a project directory, run a sandboxed tool in it, and read its allow and block
+  decisions in the journal.
+- [Workspaces](/docs/concepts/workspaces): what a registered project config may change, and why registration is
+  root-only.
+- [Threat model](/docs/concepts/threat-model): what the sandbox protects against before relying on it.

@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# Reference: every option of a proxy tool (proxy/<name>.yaml). Not installed.
+# A proxy tool wires one family of clients to pshield's proxy; a profile or
+# workspace enables it with `proxy_tools: [<name>]`. Looked up in
+# /etc/pshield/proxy/, then the vendor proxy/ directory:
+# /usr/share/pshield/proxy/, or /usr/local/share/pshield/proxy/ from the
+# tarball or source. config/proxy/ssh.yaml is the real example. TestReference* loads this file, like profile.yaml.
+#
+# The schema is strict and this is all of it: filesystem.ro content mounts. No
+# hosts, no host mounts, no environment, and no {{ env }} in templates, so a
+# proxy tool can never widen access. Connections still need network.allow.
+filesystem:
+  ro:
+    - sandbox: /etc/example/client.conf
+      host: /etc/example/client.conf # prepend/append only; default: the sandbox path
+      mode: prepend # replace | prepend | append
+      content: | # text/template: connect, proxy_url, socks_url, proxy_port, days_ago N
+        proxy-command = {{ connect }} %h %p
+        fallback-proxy = {{ socks_url }}

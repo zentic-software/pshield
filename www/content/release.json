@@ -1,0 +1,50 @@
+{
+  "_comment": "Placeholder for local builds, read at build time by lib/releases.ts. The release process fills in the real version, date, and checksums.",
+  "version": "v1.0.0",
+  "released": "2026-10-01",
+  "baseUrl": "https://pshield.zenticsoftware.com/releases/v1.0.0",
+  "assets": [
+    {
+      "kind": "deb",
+      "name": "pshield_1.0.0_amd64.deb",
+      "arch": "amd64",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "deb",
+      "name": "pshield_1.0.0_arm64.deb",
+      "arch": "arm64",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "deb",
+      "name": "pshield_1.0.0_riscv64.deb",
+      "arch": "riscv64",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "tarball",
+      "name": "pshield-v1.0.0-linux-amd64.tar.gz",
+      "arch": "amd64",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "tarball",
+      "name": "pshield-v1.0.0-linux-arm64.tar.gz",
+      "arch": "arm64",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "tarball",
+      "name": "pshield-v1.0.0-linux-riscv64.tar.gz",
+      "arch": "riscv64",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "checksums",
+      "name": "SHA256SUMS",
+      "arch": "",
+      "sha256": ""
+    }
+  ]
+}

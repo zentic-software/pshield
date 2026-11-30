@@ -1,0 +1,321 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "config.yaml"
+description:
+  "The site-wide configuration file: registered workspaces, working-directory policy, global mounts, and the upstream
+  proxy."
+---
+
+`/etc/pshield/config.yaml` is the root-owned file that holds settings for every sandboxed tool on the machine: which
+directories tools may run in, which system paths every sandbox gets, and the upstream proxy. It is never merged with a
+tool's profile, the per-tool policy file in `/etc/pshield/<tool>.yaml`.
+
+It also decides which projects pshield trusts. A project's own policy file, `.pshield/config.yaml` (its workspace
+config), is honoured only when the project root is listed under [`workspaces`](#workspaces) here. A sandboxed tool can
+write files in its project but not this file, so it cannot make its own config trusted. Root's approvals of a project's
+hooks and actions, which run commands outside the sandbox, are recorded here too.
+
+A fresh install seeds the file only if it is absent, so an upgrade never overwrites it.
+
+Unknown keys are rejected at any depth, because a misspelled `pwd.deny` would otherwise leave the deny list empty with
+no warning. Until the file is fixed, every `pshield` command that reads it fails with the file and line, and
+`pshield-service` does not start.
+
+The seeded file follows, with most of its comments removed. Two of its lists have non-empty defaults that shape every
+invocation: `ro_append` mounts system directories read-only into every sandbox, and `pwd.deny` names directories that
+may never be a tool's working directory or a mount.
+
+```yaml
+proxy:
+  socks5_proxy: ""
+  no_proxy: "127.0.0.1,localhost"
+
+filesystem:
+  # The standard system directories virtually every sandboxed tool needs.
+  # Missing paths are skipped silently. On merged-usr systems /bin and /sbin
+  # are symlinks into /usr and bwrap resolves them via the host filesystem.
+  ro_append:
+    - /usr
+    - /bin
+    - /sbin
+    - /lib
+    - /lib64
+    - /lib32
+    - /etc/ssl
+    - /etc/hosts
+    - /etc/resolv.conf
+    - /etc/nsswitch.conf
+    - /etc/alternatives
+
+pwd:
+  allow: [] # nothing is permitted until you add an entry
+  deny:
+    - /
+    - /home # parent of all home directories
+    - $HOME # bare $HOME only. /home/you/projects stays reachable via allow
+    - /root
+    - /tmp # world-writable shared temp
+    - /var/tmp
+
+debug: false
+```
+
+`workspaces:` is absent from the shipped file, and `pshield workspace add` creates it. `filesystem.rw_append` and
+`proxy.http_proxy` are also absent but valid. See their sections below.
+
+<Callout kind="note" title="Nothing runs until a directory is allowed">
+  `pwd.allow` ships empty, so any tool whose profile mounts `$PWD` refuses to start until
+  `sudo pshield pwd allow <path>` adds an entry. This is the intended first-run opt-in.
+</Callout>
+
+## `workspaces`
+
+The registered project roots: the directories whose workspace config, `<root>/.pshield/config.yaml`, pshield honours. A
+`.pshield/config.yaml` anywhere else is ignored. pshield warns about one only when it is in the working directory and no
+registered workspace covers that directory.
+
+```yaml
+workspaces:
+  - "/home/you/projects/myapp"
+```
+
+Managed with:
+
+```bash
+sudo pshield workspace add [path]      # defaults to $PWD
+sudo pshield workspace remove [path]
+sudo pshield workspace prune           # unregister every workspace that no longer exists
+pshield workspace list                 # no root needed
+```
+
+A path must lie under a `pwd.allow` entry. Workspaces may nest, and the closest one at or above the working directory
+governs a run. pshield stores the real path, with symlinks resolved. The registration lives in this root-owned file so
+that a sandboxed tool, which can write its working directory, cannot make its own config trusted. See
+[Workspaces](/docs/concepts/workspaces).
+
+## `hooks_approved` and `workspace_hooks`
+
+```yaml
+workspace_hooks: false # turns off every workspace's hooks (unset: enabled)
+hooks_approved: # managed by pshield workspace hooks allow
+  "/home/you/projects/myapp":
+    - rule: "sha256:..."
+      files:
+        compose.yaml: "sha256:..."
+```
+
+Hooks are commands that a workspace runs on the host, outside any sandbox, before and after a matching command line.
+Each runs only after root approves it. `hooks_approved` holds those approvals for each workspace: one hash per rule and
+one per locked file, a file the hooks depend on whose exact content the approval covers. See
+[Command hooks](/docs/guides/hooks). `sudo pshield workspace hooks allow` writes it, and hand edits are unsupported.
+`workspace remove` and `workspace prune` delete the workspace's entry. With `workspace_hooks: false`, a command that
+matches a rule with hooks does not launch at all.
+
+## `actions_approved`, `workspace_actions`, and `action_copies_kept`
+
+```yaml
+workspace_actions: false # turns off every workspace's actions (unset: enabled)
+action_copies_kept: 3 # earlier approved copies of each action to keep (default: 3)
+actions_approved: # managed by pshield workspace actions allow
+  "/home/you/projects/myapp":
+    - rule: "sha256:..."
+      files:
+        tools/build-image.sh: "sha256:... +x"
+```
+
+An action is a script that a sandboxed tool may ask pshield to run on the host, defined in a workspace config.
+`actions_approved` holds root's approvals of each workspace's actions (see [Workspace actions](/docs/guides/actions)).
+`rule` is a hash of the action's definition and of everything that grants it, and `files` has one hash per locked file.
+The approved files themselves are kept under `/etc/pshield/actions/`, owned by root and readable by the approving user's
+group, and that copy is what runs. `sudo pshield workspace actions allow` writes both, and hand edits are unsupported.
+`workspace remove` and `workspace prune` delete the workspace's entry and its copies. With `workspace_actions: false`, a
+command granted an action does not launch at all, and a running tool can no longer call one.
+
+`action_copies_kept` sets how many earlier copies of each action survive a new approval, so an action already running
+can still load its helpers. `0` keeps only the current copy.
+
+## `pwd`
+
+The working-directory policy, checked before the sandbox is entered for any tool whose profile mounts `$PWD`.
+
+```yaml
+pwd:
+  allow:
+    - "/home/you/projects"
+  deny:
+    - "/home/you"
+    - "/home/*/untrusted"
+```
+
+### `allow` subpath semantics
+
+An allow entry permits the named directory and every subdirectory beneath it, so one entry covers a project tree. Allow
+entries get no glob expansion.
+
+```
+allow: /home/you/projects
+
+  /home/you/projects              allowed  (exact)
+  /home/you/projects/myapp        allowed  (subdirectory)
+  /home/you/projects/org/repo     allowed  (nested)
+  /home/you                       BLOCKED  (parent of the entry)
+```
+
+### `deny` exact match and globs
+
+A deny entry blocks the exact path it names and leaves its subdirectories alone. A project may live at `$HOME/project`
+while bare `$HOME` must never be a sandbox root, and exact matching expresses both.
+
+```
+deny: /home/you
+
+  /home/you                       BLOCKED  (exact match)
+  /home/you/projects/myapp        allowed  (not an exact match)
+```
+
+Deny wins over allow unconditionally, including over a subpath an allow entry would otherwise cover. The shipped
+defaults (`/`, `/home`, `$HOME`, `/root`, `/tmp`, `/var/tmp`) keep an over-broad allow entry from making a shared or
+top-level directory into a sandbox root.
+
+| Pattern             | Blocks                                                        | Does not block               |
+| ------------------- | ------------------------------------------------------------- | ---------------------------- |
+| `/home/*/untrusted` | `/home/alice/untrusted`, `/home/bob/untrusted`                | `/home/alice/work/untrusted` |
+| `/home/ubuntu/**`   | `/home/ubuntu`, `/home/ubuntu/projects`, `/home/ubuntu/a/b/c` | `/home/alice`                |
+| `/home/**/secret`   | `/home/secret`, `/home/a/b/secret`                            | `/other/secret`              |
+| `/tmp/proj-?`       | `/tmp/proj-a`, `/tmp/proj-1`                                  | `/tmp/proj-ab`               |
+
+Glob rules:
+
+- `*` matches any characters within one path component and does not cross `/`.
+- `**` matches zero or more path components and crosses `/`. A pattern may hold at most one.
+- `?` matches exactly one character within a component.
+- `[...]` matches a character class within a component.
+- `$VAR` and `~/` are expanded before matching.
+
+Patterns are validated when the file loads. Two `**` in one pattern, or invalid `filepath.Match` syntax, is a fatal
+error, so a malformed pattern cannot silently never match.
+
+Deny also gates mount paths. If any path in a profile's `filesystem.rw`, `ro`, or `dev_bind`, a workspace's mounts, or
+`ro_append`/`rw_append` resolves to a denied path, the invocation is blocked before the sandbox is entered.
+
+Managed with:
+
+```bash
+sudo pshield pwd allow /home/you/projects
+sudo pshield pwd deny /home/you
+pshield pwd list
+```
+
+`pshield pwd deny` refuses a pattern that would cover a registered workspace, so a sweeping deny cannot break a project
+without notice. Remove the registration first.
+
+## `filesystem`
+
+```yaml
+filesystem:
+  ro_append:
+    - "/etc/pki/ca-trust"
+  rw_append:
+    - "$HOME/.cache/shared"
+```
+
+Paths appended to every tool's `ro` and `rw` mount lists. They make shared resources (a corporate CA bundle, a shared
+cache, the system `/usr` tree) available in all sandboxes without editing each profile.
+
+Entries support the same `$VAR`, `~/`, and glob expansion as per-tool mounts. They are rendered after the per-tool
+mounts on the bwrap command line. A missing `ro_append` path is skipped silently, and a missing `rw_append` path is
+created with `MkdirAll`.
+
+<Callout kind="security" title="These apply to every sandbox">
+  An entry here is granted to every tool on the machine, including tools installed later. `ro_append: ["$HOME"]` would
+  give every sandboxed tool read access to the entire home directory. Keep the list to system paths and shared caches.
+</Callout>
+
+Append paths are checked against `pwd.deny` before the sandbox is built, so a denied directory cannot be mounted this
+way even when `$PWD` itself is allowed.
+
+Managed with:
+
+```bash
+sudo pshield mount add ro /etc/pki/ca-trust
+sudo pshield mount add rw /tmp/shared-cache
+sudo pshield mount remove ro /etc/pki/ca-trust
+pshield mount list                             # no root needed
+```
+
+With no path argument, `$PWD` is used.
+
+## `proxy`
+
+An upstream proxy, such as a corporate one, that `pshield-service` connects through when a sandboxed tool's connection
+is allowed.
+
+```yaml
+proxy:
+  socks5_proxy: "socks5://proxy.corp:1080"
+  http_proxy: ""
+  no_proxy: "127.0.0.1,localhost"
+```
+
+| Field          | Accepts                                     |
+| -------------- | ------------------------------------------- |
+| `socks5_proxy` | `host:port` or `socks5://host:port`         |
+| `http_proxy`   | `host:port` or `http://host:port`           |
+| `no_proxy`     | Comma-separated hosts that bypass the proxy |
+
+`pshield-service` dials through the upstream proxy only after a connection passes the policy check. A host absent from
+the run's `network.allow` is refused before the upstream proxy is contacted, so an upstream proxy adds a hop and removes
+no check. The log records which way a connection went, as `route=upstream` or `route=direct` (see
+[Log format](/docs/reference/logging#proxy-decisions)).
+
+`socks5_proxy` and `http_proxy` are mutually exclusive, and setting both is a load-time error. With both empty,
+`pshield-service` dials allowed targets directly. The service's `--socks` and `--http` flags take precedence over both
+keys. Without either flag, the service's own `ALL_PROXY`, `SOCKS_PROXY`, or `socks_proxy` environment variable, the
+first one set, selects a SOCKS5 upstream that also takes precedence over both keys.
+
+The shipped `config.yaml` carries `http_proxy` as a commented-out line, so uncomment it where an HTTP upstream is
+needed.
+
+Two protocols behave differently with an upstream proxy configured:
+
+- UDP is only ever sent directly. A UDP target must match `no_proxy`, otherwise it is blocked with
+  `udp_requires_direct_route`. Neither an HTTP upstream nor most SOCKS upstreams carry UDP, and silently going around
+  the upstream would be worse than refusing.
+- Plain HTTP through `http_proxy` leaves as `CONNECT host:80`. Squid's default configuration denies CONNECT to port 80,
+  so plain HTTP to external sites fails behind it. Targets that match `no_proxy` are dialled directly and are
+  unaffected.
+
+`no_proxy` opens no path to the host itself. Loopback and link-local destinations are refused even when listed here (see
+[Forbidden destinations](/docs/concepts/default-deny#forbidden-destinations)).
+
+## `debug`
+
+```yaml
+debug: true
+```
+
+Prints the resolved profile and the full bwrap command line to stderr, and streams `LD_PRELOAD` traces to the journal.
+`PSHIELD_DEBUG=1` does the same for a single invocation, which is the usual way to use it. See
+[Debug mode](/docs/guides/debug-mode).
+
+## `stop_timeout`
+
+```yaml
+stop_timeout: 90s
+```
+
+The default stop deadline for every tool: how long a sandbox may keep running after pshield is asked to stop it. A
+profile's own [`stop_timeout`](/docs/reference/profile-schema#stop_timeout) takes precedence. The value is a duration
+between `1s` and `1h`, and it defaults to `60s`.
+
+## Comment preservation
+
+The `pshield pwd`, `pshield mount`, and `pshield workspace` commands round-trip this file through a YAML node tree, so
+comments and formatting survive their edits. Hand edits and command edits can be mixed in either order.
+
+## Where to go next
+
+- [Profile schema](/docs/reference/profile-schema): the per-tool files that the site-wide settings extend.
+- [Workspaces](/docs/concepts/workspaces): what registering a project root under `workspaces:` lets it change.
+- [Command line](/docs/reference/cli): the commands that edit this file for you.

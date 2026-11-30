@@ -1,0 +1,302 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "GUI applications"
+description:
+  "Sandboxing an IDE or other desktop application: display sockets, GPU access, shared namespaces, and filtered D-Bus."
+---
+
+A GUI application needs five grants a CLI tool does not: a display socket, GPU device nodes, a shared IPC namespace,
+audio sockets, and mediated D-Bus access. Each is a section of the application's profile, the YAML file that defines its
+sandbox. Each one widens the sandbox, and the sections below state what each gives away.
+
+## Display
+
+The display socket carries draw commands out and input events back, so it must be read-write. The profile's
+`filesystem.rw` list bind-mounts host paths read-write, and `filesystem.ro` read-only.
+
+```yaml
+filesystem:
+  rw:
+    - "/tmp/.X11-unix" # X11
+    - "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" # Wayland
+  ro:
+    - "$XAUTHORITY" # the X11 auth cookie
+```
+
+<Callout kind="warning" title="X11 has no internal isolation">
+  Any client on an X11 display can read the keyboard and the contents of other windows, so granting the X11 socket
+  grants both. Wayland isolates clients from each other. Prefer it where the application supports it.
+</Callout>
+
+The `jetbrains` profile keeps the X11 socket and cookie, and that is a trade-off worth knowing. JetBrains IDEs 2026.3
+and later draw through Wayland on their own in a Wayland session, so there the X11 grant serves only older IDEs and
+programs run from the IDE that speak only X11, such as a tkinter window. Yet anything running in the IDE, a plugin or a
+build script, can use it to read the keystrokes and contents of every X11 window on the desktop, including the ones
+Xwayland shows. On a Wayland session that needs neither, copy the profile to `/etc/pshield/jetbrains.yaml` and remove
+`/tmp/.X11-unix`, `$XAUTHORITY`, `DISPLAY`, and `XAUTHORITY` from it. An IDE then no longer starts in an X11 (Xorg)
+session, and an X11-only program run from it cannot open a window.
+
+The clipboard needs no configuration. X11 selections travel over the X11 socket and the Wayland clipboard goes through
+the compositor socket, so both work once the display socket is mounted.
+
+## GPU and shared memory
+
+Device nodes need `dev_bind`, because `--dev-bind` preserves the device's major and minor numbers, whereas a plain bind
+of a device node does not.
+
+```yaml
+filesystem:
+  dev_bind:
+    - "/dev/dri" # GPU rendering
+```
+
+Every sandbox has a `/dev/shm` of its own, empty at the start, which is what an embedded browser's shared memory needs.
+Mounting the host's `/dev/shm` instead would show the application the shared memory of every other program on the
+desktop. X11's MIT-SHM extension does not use `/dev/shm`. It uses the IPC namespace below.
+
+## Namespaces
+
+pshield gives every sandbox new network, PID, UTS, and IPC namespaces. The profile's `share:` list names the ones the
+sandbox keeps from the host instead.
+
+```yaml
+share: [ipc]
+```
+
+X11 MIT-SHM rendering requires the host IPC namespace. Without it, rendering falls back to a slow path or fails. Sharing
+it lets the application reach host shared-memory segments, so grant it only to a GUI that needs it.
+
+The PID namespace stays private. An IDE debugs and profiles the processes it starts itself without seeing the host's.
+Attaching to a process started outside the IDE needs `share: [pid]`. Only a registered workspace may set it, meaning a
+project's `.pshield/config.yaml` that root has approved with `sudo pshield workspace add`, because it removes the
+sandbox's isolation from every other process the user runs. Scope it to the IDE's command with a command rule, a
+workspace entry that applies only to a matching command line. See
+[Sharing the PID namespace](/docs/reference/workspace-config#pid).
+
+## Audio
+
+```yaml
+filesystem:
+  rw:
+    - "$XDG_RUNTIME_DIR/pulse" # PulseAudio
+    - "$XDG_RUNTIME_DIR/pipewire-0" # PipeWire
+```
+
+Audio sockets are read-write because they carry playback out and recording in. Omit them for an application that has no
+use for sound or the microphone. The `jetbrains` profile omits them: an IDE has no use for either.
+
+## System introspection
+
+bubblewrap mounts `/proc` itself. `/sys` paths need explicit read-only mounts, because IDEs read both to size their
+thread pools and detect container limits.
+
+```yaml
+filesystem:
+  ro:
+    - "/sys/devices/system/cpu"
+    - "/sys/fs/cgroup"
+```
+
+## D-Bus
+
+Desktop integration, such as opening a link in the browser, showing a file dialog, or posting a notification, goes over
+D-Bus. A `dbus:` section replaces the real bus socket with one filtered by `xdg-dbus-proxy`, which must be installed on
+the host.
+
+```yaml
+dbus:
+  session:
+    talk: # may send to and receive from
+      - org.freedesktop.portal.OpenURI
+      - org.freedesktop.portal.FileChooser
+    see: # visible, may not call
+      - org.freedesktop.portal.Desktop
+    call: # specific methods
+      - org.freedesktop.portal.OpenURI.OpenURI
+```
+
+Without a `dbus:` section the sandbox has no bus socket, unless the profile mounts a bus socket path directly. pshield
+then puts an unfiltered `xdg-dbus-proxy` in front of it, which passes every message and logs it. `dbus: { session: {} }`
+mounts the bus and permits nothing, which is the starting point for discovering what an application needs: run it, read
+what the proxy refused, and add only the names it uses.
+
+```bash
+journalctl --user -u pshield-service | grep -E 'DBUS_LOG .* verdict=(denied|hidden) '
+```
+
+Each record is one D-Bus message, and its `msg` names the destination and the method. `hidden` means the name is absent
+from the policy. `denied` means the name is visible but the call is not allowed. Refused messages are always logged
+while a `dbus:` section is present. Messages that pass are logged only in debug mode (`PSHIELD_DEBUG=1`), which helps
+when a call goes through and the application still misbehaves. The full list of verdicts is in
+[D-Bus records](/docs/reference/logging#d-bus-records).
+
+D-Bus runs over unix sockets, so it crosses the `--unshare-net` boundary the same way as pshield's proxy socket, the
+unix socket that carries the sandbox's outbound connections. A host browser that is already running can receive an "open
+this URL" request from inside the sandbox, although the sandbox has no network access to the display server.
+
+## A complete profile
+
+pshield ships a profile for JetBrains IDEs. The version below is trimmed. The installed file carries a longer network
+allow list covering JetBrains AI, Gradle, Maven, PyPI, GitHub, Docker, and JSON schemas, read-only mounts for IDE
+installs, JDKs, fonts, and git, more environment variables, and forwards ports 8080, 5000, 5173, and 3000 from the
+sandbox to the host.
+
+```yaml
+# /usr/share/pshield/jetbrains.yaml
+network:
+  allow:
+    - "tcp://*.jetbrains.com:443"
+    - "tcp://plugins.gradle.org:443"
+    - "tcp://*.maven.org:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.config/JetBrains"
+    - "$HOME/.local/share/JetBrains"
+    - "$HOME/.java"
+    - "/tmp/.X11-unix"
+    - "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+  ro:
+    - "/usr/share/java"
+    - "$XAUTHORITY"
+    - "/sys/devices/system/cpu"
+    - "/sys/fs/cgroup"
+  dev_bind:
+    - "/dev/dri"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - DISPLAY
+    - WAYLAND_DISPLAY
+    - XDG_RUNTIME_DIR
+    - XDG_SESSION_TYPE
+    - XDG_CURRENT_DESKTOP
+    - XAUTHORITY
+    - DBUS_SESSION_BUS_ADDRESS
+    - JAVA_HOME
+    - JAVA_*
+
+share: [ipc]
+
+dbus:
+  session:
+    talk:
+      - org.freedesktop.portal.Desktop
+      - org.freedesktop.Notifications
+      - org.kde.StatusNotifierWatcher
+```
+
+## Starting an IDE
+
+The `jetbrains` profile holds what every JetBrains IDE needs, but no IDE installs a command of that name, and pshield
+runs the command named after the profile. So each IDE has a small profile of its own that pulls the shared one in with
+`include:`. pshield ships them for IntelliJ IDEA, PyCharm, GoLand, CLion, and RustRover. PyCharm's:
+
+```yaml
+# /usr/share/pshield/pycharm.yaml
+include: [jetbrains]
+forward_sandbox_to_host: [8080, 5000, 5173, 3000]
+```
+
+`include:` does not carry port forwards over, so the IDE's profile repeats them. The others add what their builds need:
+
+- **IntelliJ IDEA** includes the `mvn` profile, for the Maven repository in `~/.m2`, and mounts Gradle's caches. Maven
+  and Gradle ignore the proxy variables, so the profile sets pshield's proxy in `MAVEN_OPTS`, which replaces your own
+  value inside the IDE, and adds it to the IDE's view of `~/.gradle/gradle.properties`. The file on the host stays
+  unchanged.
+- **GoLand** includes the `go` profile, for the module cache and the module proxy.
+- **CLion** needs nothing more. It bundles CMake, Ninja, and GDB, and the compilers are under `/usr`.
+- **RustRover** includes the `cargo` profile, for the crate caches and the toolchains that rustup, Rust's installer,
+  keeps in `~/.rustup`. The toolchains are read-only in the sandbox, so install a toolchain or a component such as
+  `rust-src` with `rustup` outside it.
+
+A command installed from an IDE's terminal or by the IDE itself, with `npm install -g`, `go install`, or
+`pip install --user`, lands in the project's `.pshield-local` folder, as it does in the package managers' sandboxes. See
+[Where installs go](/docs/guides/installs).
+
+With the shell hooks installed, `pycharm .` starts PyCharm in the sandbox. pshield runs the `pycharm` command it finds
+on `PATH`. JetBrains Toolbox writes one to its scripts directory when shell scripts are enabled in its settings. For an
+IDE unpacked from a tarball, link its `bin/pycharm` into a directory on `PATH`. An IDE started from the dock or the
+application menu does not go through pshield and runs without a sandbox.
+
+### The IDE's proxy setting
+
+Inside the sandbox the only way out is pshield's proxy, which pshield passes in the proxy environment variables. A
+JetBrains IDE follows them only when its HTTP proxy setting is Auto-detect proxy settings, under
+`Settings | Appearance & Behavior | System Settings | HTTP Proxy`. A new installation starts there, but a configuration
+carried over from an earlier version or an earlier install usually stays on No proxy. The IDE then connects directly,
+which the sandbox does not allow, so every download, plugin search, and update check fails, and pshield's log shows no
+request from the IDE at all. Choose Auto-detect proxy settings. The setting also works when the IDE runs without
+pshield, because the IDE then reads the proxy variables of the session it starts in, or connects directly when there are
+none.
+
+### Saved passwords
+
+A JetBrains IDE saves passwords, such as a database's or a Git host's, in the desktop keyring by default. The desktop
+keyring is reached over D-Bus through the Secret Service, which has no per-application access control: a program that
+can talk to it can read every secret in the unlocked keyring, browser passwords and Wi-Fi keys included. So the
+`jetbrains` profile does not let the IDE reach it, and an IDE in the sandbox cannot see a password it saved there while
+running outside pshield.
+
+On its first start in the sandbox the IDE finds no keyring and keeps passwords only until it exits. To have it remember
+them, choose the storage in its own configuration directory under
+`Settings | Appearance & Behavior | System Settings | Passwords`, once. That directory is mounted read-write, and the
+key to the stored passwords sits in it too, so a plugin or build script in the IDE can read the passwords the IDE saved,
+but no other secret on the desktop.
+
+A machine where the IDE should use the keyring anyway needs a copy of the profile, `/etc/pshield/jetbrains.yaml`, with
+`org.freedesktop.secrets` added under `dbus.session.talk`. Every plugin and build script in the IDE can then read the
+whole keyring.
+
+### The embedded browser on Ubuntu
+
+JetBrains IDEs draw some views with an embedded Chromium, among them the Markdown preview and the What's New page.
+Chromium starts a sandbox of its own, which needs a user namespace. On Ubuntu 24.04 and later, the AppArmor profile that
+lets bwrap build pshield's sandbox, Ubuntu's `bwrap-userns-restrict`, refuses a namespace nested inside it. The IDE then
+reports that the embedded browser is suspended. It offers to disable Chromium's sandbox, or add this line through
+`Help | Edit Custom VM Options`:
+
+```text
+-Dide.browser.jcef.sandbox.enable=false
+```
+
+Chromium then runs without a sandbox of its own, inside pshield's. A page that compromises Chromium gets what the IDE
+has: the project read-write, the passwords the IDE saved, and the hosts in the allow list. Leave the embedded browser
+suspended where that matters more than the preview.
+
+Where nested user namespaces are allowed, Chromium's own sandbox works inside pshield's, and the option above is not
+needed. That is the default on Debian, Fedora, and Arch Linux. An Ubuntu machine can be set up the same way by removing
+the bwrap profile and lifting the restriction for the whole machine:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+sudo rm /etc/apparmor.d/bwrap-userns-restrict
+echo 'kernel.apparmor_restrict_unprivileged_userns = 0' | sudo tee /etc/sysctl.d/99-pshield-userns.conf
+sudo sysctl --system
+```
+
+This is an alternative, not the recommendation. Every program on the machine can then create user namespaces again, and
+so can every tool in a pshield sandbox, including a package's install script. Many kernel exploits start from a user
+namespace, which is why Ubuntu restricts them. Choose it only where Chromium's sandbox in the IDE is worth more to you
+than that restriction.
+
+## How much does this profile contain?
+
+An IDE holding the display socket, host IPC, and read-write access to the project tree is substantially less contained
+than a sandboxed `npm`. It can read the passwords the IDE saved in its own configuration directory, and through the X11
+socket the keystrokes and contents of other X11 windows (see [Display](#display)). It cannot reach the desktop keyring,
+read `~/.ssh`, see cloud credentials in the environment, or reach a host outside its allow list. The last of these is
+where the plugin supply-chain risk lies.
+
+The levers for tighter containment are the network allow list and the mount list. The namespaces and sockets above are
+the minimum a GUI needs to run.
+
+## Where to go next
+
+- [Workspaces](/docs/concepts/workspaces): per-project mounts and the PID-namespace grant an IDE debugger needs.
+- [Profile schema](/docs/reference/profile-schema#dbus): the `dbus:` section's fields and validation.
+- [Log format](/docs/reference/logging#d-bus-records): every D-Bus verdict and how to query it.

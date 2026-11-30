@@ -1,0 +1,22 @@
+The pshield website (everything under www/, including the documentation in
+www/content/) is NOT covered by the Mozilla Public License 2.0 (MPL-2.0) that
+applies to the rest of this repository. Its files carry the SPDX identifier
+LicenseRef-Zentic-Proprietary, whose terms are in
+../LICENSES/LicenseRef-Zentic-Proprietary.txt.
+
+Copyright 2026 Zentic Software Inc. All rights reserved.
+
+No licence to use, copy, modify, or distribute the website code or content is
+granted, except as Zentic Software Inc. agrees in writing. Being able to read
+these files in a public repository does not grant any licence to them.
+
+Exception: code examples in the documentation (the contents of fenced code
+blocks in www/content/docs/) are dedicated to the public domain under CC0 1.0
+Universal. You may copy them into your own configuration, scripts, and
+projects without attribution. The full text is in ../LICENSES/CC0-1.0.txt.
+
+Third-party libraries bundled into the built site (React, Next.js, Mantine,
+Floating UI, Tabler Icons, MiniSearch, Shiki, and their dependencies) and the
+Geist fonts that Next.js downloads at build time remain under their own
+licences, which are listed in www/package-lock.json and, for the fonts, the
+SIL Open Font License 1.1.

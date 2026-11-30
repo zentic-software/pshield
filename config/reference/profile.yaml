@@ -1,0 +1,180 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# Reference: every option of a tool profile (<name>.yaml). Not installed, and
+# not a profile to run: it exists to be read and copied from.
+#
+# TestReference* loads this file with the real loader and fails if the schema
+# gains a key that is missing here, so change the two together. The comments
+# are not tested. See also: proxy-tool.yaml here, config/config.yaml (site
+# config), and .pshield/config.yaml (workspace config).
+#
+# Unknown keys are load errors, at any depth.
+#
+# Profiles are self-contained: /etc/pshield/<name>.yaml replaces the vendor
+# /usr/share/pshield/<name>.yaml (/usr/local/share/pshield/ from the tarball
+# or source), nothing is merged. Every field is optional. Anything not listed
+# is inaccessible: there are no deny lists.
+#
+# Inherited through include: network.allow, filesystem, environment, share,
+# dbus, proxy_tools. NOT inherited: subcommand_bypass, args, install,
+# entrypoint, stop_timeout, forward_sandbox_to_host, forward_host_to_sandbox.
+
+# Other profiles whose capability fields are unioned into this one. Depth 1
+# (their own include: is ignored). On an environment.overwrite key conflict
+# this profile wins. Resolved in the config dir, then the share dir.
+include:
+  - npm
+
+# Generated files that wire a client to the proxy (config/proxy/<name>.yaml).
+# Grants no hosts: every connection still needs a network.allow entry.
+proxy_tools: [ssh]
+
+network:
+  # [tcp://|udp://]HOST[:PORTS]. No scheme = tcp. No port on tcp = 443. A udp
+  # entry must name its ports. A tcp entry never allows udp.
+  # HOST is a path.Match glob (hostnames), an IP, or a CIDR. IP/CIDR entries
+  # match only IP-literal targets, and a glob never matches an IP literal.
+  allow:
+    - "*.pythonhosted.org" # same as tcp://*.pythonhosted.org:443
+    - "tcp://*.npmjs.org:443"
+    - "tcp://*.github.com:[80,443]" # port list
+    - "tcp://dev.example.com:[3000,8000-8100]" # ports and ranges
+    - "tcp://1.2.3.4:22"
+    - "tcp://10.0.0.0/8:*" # any port
+    - "tcp://[2001:db8::1]:443" # IPv6 needs brackets when a port follows
+    - "udp://dns.example.internal:53"
+  # keep_proxy_env_on_share_net is workspace-only (overwrite: in
+  # .pshield/config.yaml): profiles cannot share the network namespace at all.
+  keep_proxy_env_on_share_net: false
+
+filesystem:
+  # Entries: a scalar path, or {host, sandbox} to show a host path elsewhere in
+  # the sandbox. $VAR and ~/ are expanded on both sides. Globs (*, ?, [...])
+  # only in the scalar form. Host sources are checked against pwd.deny, and
+  # $XDG_RUNTIME_DIR/pshield can never be mounted, not even read-only.
+  rw: # read-write bind mounts; created if missing, as a directory
+    - "$PWD"
+    - "$HOME/.npm"
+    - host: "$HOME/.config/agent-git-credentials"
+      sandbox: "$HOME/.git-credentials"
+    # file: true: a missing path is created as a file (0600) instead, empty or
+    # with initial: as its content (literal text, max 64 KiB, never written
+    # over an existing file). rw only, no globs. A directory there stops the
+    # launch.
+    - host: "$HOME/.claude.json"
+      file: true
+      initial: "{}\n"
+    # {project_root}: the registered workspace's root (outside one the entry
+    # is skipped). {project_root|$PWD}: that, else the working directory.
+    # Only at the start of a same-path rw or ro entry, no .. or globs. Opened
+    # from the root without following symlinks; inside a writable mount it
+    # gets no mount of its own.
+    - "{project_root|$PWD}/.pshield-local"
+  ro: # read-only bind mounts; skipped if missing
+    - "/usr/lib/node_modules"
+    - host: "$HOME/.config/agent-gh" # a scoped credential on the host ...
+      sandbox: "$HOME/.config/gh" # ... at the path the tool insists on
+    # Content mount (ro only): generated text at sandbox:, read-only, the host
+    # file is never written. mode is required: replace | prepend | append.
+    # prepend/append combine it with the file at host: (default: the sandbox
+    # path; missing counts as empty). replace takes no host:. Max 64 KiB.
+    # content is a text/template: connect, proxy_url, socks_url, proxy_port,
+    # days_ago N, env "NAME".
+    - sandbox: /etc/ssh/ssh_config
+      host: /etc/ssh/ssh_config
+      mode: prepend
+      content: |
+        Host * !localhost !127.0.0.1
+            ProxyCommand {{ connect }} %h %p
+        Match all
+  dev_bind: # device nodes (--dev-bind keeps major/minor); skipped if missing
+    - "/dev/dri"
+    # Every sandbox has a private /dev/shm; the host's would show it every
+    # other program's shared memory.
+
+environment:
+  # Host variable-name globs (path.Match) to pass through. Default-deny: the
+  # sandbox starts from --clearenv. "*" passes everything (profiles only).
+  allow:
+    - PATH
+    - HOME
+    - NODE_*
+  # Fixed values, set after the allow pass-through, so they win. Go
+  # text/template: days_ago N (YYYY-MM-DD), env "NAME" (host value at launch; an
+  # unset NAME fails the launch), and the proxy functions of content mounts
+  # (connect, proxy_url, socks_url, proxy_port; a variable that uses one is
+  # left unset in a run without the proxy). The project path tokens above are
+  # replaced too ({project_root} outside a workspace leaves the variable
+  # unset). $VAR is never expanded: start a value with {{ "$" }} to silence
+  # the warning a path-shaped $VAR draws. PSHIELD cannot be set here: pshield
+  # sets PSHIELD=1 in every sandbox.
+  overwrite:
+    npm_config_before: "{{ days_ago 7 }}"
+    AGENT_DIR: '{{ env "HOME" }}/agent'
+    MAVEN_OPTS: "-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={{ proxy_port }}"
+    GOBIN: "{project_root|$PWD}/.pshield-local/bin"
+
+# Go regexes matched against the joined args. A match execs the real binary
+# unsandboxed with the full host environment. Anchor them.
+subcommand_bypass:
+  - '^activate\b'
+  - '^(-{1,2}\S+\s+)*deactivate\b' # allows boolean flags first
+
+args:
+  forced_append:
+    # All fields optional. subcommands: exact match on the first positional arg
+    # (a spaced flag value before it confuses this: use when: instead). when: Go
+    # regex on the joined args; both must match if both are set. skip_if_present:
+    # the rule is dropped if this flag is already there (--flag or --flag=v).
+    # append: text/template like environment.overwrite, added after the user's
+    # args.
+    - subcommands: [install, i]
+      when: '^install\b'
+      skip_if_present: "--before"
+      append:
+        - "--before={{ days_ago 7 }}"
+
+# How long the sandbox may run after a stop signal (Ctrl-C, SIGTERM, ...) before
+# pshield kills it. 1s-1h. Default: config.yaml's stop_timeout, else 60s.
+stop_timeout: 5m
+
+# Overrides what pshield execs (default: the binary named after the profile).
+# [0] is the program, the rest are fixed args placed before the user's args.
+# For tools that are shell functions and have no binary (see config/nvm.yaml).
+# A subcommand_bypass match execs the entrypoint too, unsandboxed.
+entrypoint:
+  - bash
+  - "-c"
+  - 'source "$NVM_DIR/nvm.sh" && nvm "$@"'
+  - nvm
+
+# What pshield aliases install writes to ~/.bashrc.
+install:
+  method: function # alias (default) | exe_var | function
+  var: MYTOOL_EXE # exe_var (required): the variable that locates the binary
+  function: | # function (required): verbatim block for ~/.bashrc
+    mytool() { pshield run mytool "$@"; }
+
+# Ports 1024-65535, never in both lists.
+forward_sandbox_to_host: [3000, 3100] # the tool listens; appears on the host's 127.0.0.1
+forward_host_to_sandbox: [5432, 6379] # the host listens; appears on the sandbox's 127.0.0.1
+
+# Namespaces NOT to unshare. Profiles: uts, ipc. net and pid are load errors
+# here and possible only from a registered workspace.
+share: [ipc]
+
+# D-Bus through xdg-dbus-proxy. No dbus: section = no bus socket. An empty
+# session: {} = bus mounted, everything filtered.
+dbus:
+  session:
+    talk: # send to and receive from
+      - org.freedesktop.portal.OpenURI
+      - org.freedesktop.portal.FileChooser
+    see: # introspect but not call
+      - org.freedesktop.portal.Desktop
+    call: # one method only
+      - org.freedesktop.portal.OpenURI.OpenURI
+  system:
+    talk:
+      - org.bluez

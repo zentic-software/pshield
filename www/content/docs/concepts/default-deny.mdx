@@ -1,0 +1,283 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Default-deny"
+description: "Why the policy schema has no deny fields, and which kernel primitive supplies the default for each layer."
+---
+
+A pshield policy lists what a sandboxed tool may use, and has no way to deny anything. The policy comes from the tool's
+profile (a YAML file per tool) and, inside a registered project, the project's workspace config. It covers four layers:
+network, filesystem, environment, and D-Bus. Each layer starts from a kernel primitive that grants nothing, so a policy
+only enumerates what a tool needs, and anything it omits is absent from the sandbox. The tool's own documentation
+usually supplies that list, which keeps a profile short enough to audit.
+
+A deny list has the opposite property. It claims to enumerate everything dangerous, and it fails open as soon as a
+credential file appears that its author did not anticipate.
+
+## Network
+
+`bwrap --unshare-net` places the sandbox in a fresh network namespace with loopback as its only interface and no routes.
+A raw socket to an arbitrary address fails with `ENETUNREACH`, because the packet has no route to leave by.
+
+The one exit is a unix socket bind-mounted from the host. A unix socket is a filesystem object, so it crosses the
+network namespace boundary that stops TCP. Two pshield components sit on either side of it. `pshield-bridge` is a small
+relay inside the sandbox that serves as the tool's proxy. `pshield-service` is a systemd user service on the host that
+decides every connection. Before starting the sandbox, pshield writes a secret token for the run to a file outside it,
+and the bridge attaches that token to each request as an `X-Pshield-Token` header. For each HTTP CONNECT from the
+bridge, `pshield-service`:
+
+1. Validates the token: its file must name the tool, and the `pshield` process that started the run must still be alive.
+2. Reads the run's allowed hosts, which `pshield` wrote next to the token file at launch: the profile's list with the
+   workspace's changes applied.
+3. Matches the protocol, host, and port against the policy's allowed hosts (`network.allow`), returning true only on a
+   match.
+4. Logs the decision, then tunnels or refuses the connection.
+
+```text
+CONNECT registry.npmjs.org:443   ->  matches tcp://*.npmjs.org:443   ->  ALLOWED
+CONNECT evil.example:443         ->  no entry matches the host       ->  BLOCKED  not_in_allowlist
+CONNECT registry.npmjs.org:80    ->  host matches, port 80 does not  ->  BLOCKED  port_not_allowed
+```
+
+An allow entry names a protocol and ports, as in `tcp://*.npmjs.org:443`. An entry without a scheme is TCP, and a TCP
+entry without a port allows 443 only, so a host allowed for HTTPS stays closed on every other port.
+[Allow entry syntax](/docs/reference/profile-schema#allow-entry-syntax) gives the grammar.
+
+Inside the sandbox, every proxy variable points at the bridge on one port:
+
+| Variable                    | Value                        |
+| --------------------------- | ---------------------------- |
+| `HTTP_PROXY`, `HTTPS_PROXY` | `http://127.0.0.1:<port>`    |
+| `ALL_PROXY`                 | `socks5h://127.0.0.1:<port>` |
+| `NO_PROXY`                  | `127.0.0.1,localhost`        |
+
+The bridge distinguishes SOCKS5 from HTTP by the first byte, so both protocols reach the same allow list and the same
+log. Each variable is also set in lowercase, because curl ignores an uppercase `HTTP_PROXY` and wget reads only the
+lowercase spelling. Clients that read both prefer the protocol-specific variable. `socks5h` makes the client send the
+hostname unresolved, which matters because the sandbox has no DNS.
+
+The proxy variables are a convenience for clients that honour them. Enforcement comes from the namespace: a tool that
+ignores every variable has no route and cannot connect at all.
+
+<Callout kind="security" title="Allow-list matching is by target class">
+  An IP target is matched only against IP and CIDR entries, and a hostname target only against globs. A CIDR entry
+  does not authorise a hostname that resolves into its range, because the proxy sees the name and never the
+  resolution. A `tcp://` entry never allows UDP, and a `udp://` entry never allows TCP.
+</Callout>
+
+### Forbidden destinations
+
+`pshield-service` never dials an address in these ranges, whatever `network.allow` says:
+
+| Range                         | Covers                                                    |
+| ----------------------------- | --------------------------------------------------------- |
+| `127.0.0.0/8`, `::1`          | The host's own loopback                                   |
+| `0.0.0.0/8`, `::`             | Unspecified and "this network" addresses                  |
+| `169.254.0.0/16`, `fe80::/10` | Link-local, including cloud metadata at `169.254.169.254` |
+| Multicast and broadcast       | `224.0.0.0/4`, `ff00::/8`, `255.255.255.255`              |
+
+An IP-literal target is refused before any dial. On a direct dial the check runs on the address actually connected to,
+so a hostname that resolves to loopback is refused too. The log records `detail=forbidden_address`.
+
+The rule exists because an entry such as `tcp://*:*` matches `localhost`, and without the rule it would expose every
+service listening on the workstation. A service on the host loopback is reached through
+[port forwarding](/docs/guides/port-forwarding) instead (`forward_host_to_sandbox`), which names each port.
+
+### Plain HTTP
+
+A client that uses `HTTP_PROXY` for an `http://` URL sends `GET http://host/path` to the bridge. The bridge converts it
+to an ordinary CONNECT to `host:80`, or to the port in the URL, so the same `tcp://` rule decides.
+`tcp://example.com:[80,443]` therefore allows both `http://example.com` and `https://example.com`. A refused request
+gets a 403.
+
+The bridge then sends the request to the origin in normal form with `Connection: close`. Each request becomes a tunnel
+of its own, so each is checked against the policy and logged with a `request="GET /path"` field. The bridge strips
+`Proxy-*` and hop-by-hop headers, and pshield's own headers never reach the origin. An `https://` URL in that form is
+refused with a 400, because HTTPS goes through CONNECT.
+
+When the site config, `/etc/pshield/config.yaml`, routes traffic through a corporate HTTP proxy (`proxy.http_proxy`),
+plain HTTP to an external site leaves as `CONNECT host:80`, which Squid's default configuration denies. Targets that
+match `proxy.no_proxy` are dialled directly and are unaffected.
+
+### UDP
+
+UDP travels through `ALL_PROXY` as a SOCKS5 UDP ASSOCIATE and needs `udp://` entries such as
+`udp://dns.example.internal:53`. Few clients send UDP through SOCKS, so this path mainly serves tools with explicit
+SOCKS5 UDP support. The relay applies four rules:
+
+- Every datagram is checked. Each destination is logged once as `ALLOWED` or `BLOCKED`, and a `CLOSED` record summarises
+  the association when it ends.
+- A hostname is resolved once per association, so the destination keeps a stable IP, which QUIC depends on.
+- Replies are accepted only from addresses the association has sent to. Anything else is dropped and counted in a
+  `DROPPED` record, so the host-side socket offers no inbound path into the sandbox.
+- An association ends when its SOCKS control connection closes, or after 2 minutes without traffic. A run may hold 64
+  associations, each with up to 256 destinations.
+
+UDP is always sent directly from the host. When `/etc/pshield/config.yaml` configures an upstream proxy, a UDP target
+must match `proxy.no_proxy`, and any other target is blocked with `udp_requires_direct_route`. Neither an HTTP upstream
+nor most SOCKS upstreams carry UDP, and routing around the corporate proxy without notice would be worse than refusing.
+SOCKS BIND is refused.
+
+### SSH
+
+ssh ignores `HTTP_PROXY`, so it needs a `ProxyCommand`. pshield supplies one through a proxy tool, a small YAML file
+that adds the configuration a client needs to route through the bridge. A profile or a workspace config enables the
+`ssh` proxy tool by name, as the shipped `claude.yaml` profile does:
+
+```yaml
+proxy_tools: [ssh]
+```
+
+The proxy tool lives in `/usr/share/pshield/proxy/ssh.yaml`, and a copy in `/etc/pshield/proxy/` takes precedence. It
+prepends a `ProxyCommand` to the system `ssh_config` inside the sandbox with a
+[content mount](/docs/reference/profile-schema#content-mounts), a read-only file that pshield generates from text in the
+YAML:
+
+```yaml
+filesystem:
+  ro:
+    - sandbox: /etc/ssh/ssh_config
+      mode: prepend
+      content: |
+        Host * !localhost !127.0.0.1
+            ProxyCommand {{ connect }} %h %p
+        Match all
+```
+
+Inside that sandbox, ssh, scp, sftp, rsync over ssh, and git over ssh all tunnel through `pshield-bridge connect`, which
+`{{ connect }}` expands to. It uses `ALL_PROXY`, falling back to `HTTPS_PROXY`, and passes the same `tcp://` check and
+the same log, so each host still needs an entry such as `tcp://*.example.internal:22`. A refused host prints:
+
+```text
+pshield: connection to git.example.internal:22 blocked by policy (see: journalctl --user -u pshield-service)
+```
+
+ssh reads `~/.ssh/config` before the system file, and the first value wins. User settings for `ProxyJump`,
+`IdentityFile`, and `User` therefore still apply, and `ProxyJump` composes because the jump connection also picks up the
+`ProxyCommand`. A tool that passes `-F` skips the system file, and the `ProxyCommand` with it.
+
+<Callout kind="security" title="pshield sees the first hop only">
+  With `ProxyJump`, or with `ssh -L`, `-D`, or `-R`, pshield checks only the connection to the first server. Limit
+  forwarding on the servers themselves (`AllowTcpForwarding`, `PermitOpen`). Agent forwarding exposes the agent to
+  root on the remote host. Never mount `~/.ssh` read-write: a planted `ProxyCommand` or `Match exec` in
+  `~/.ssh/config` runs on the host at the next unsandboxed ssh. Never expose a `ControlMaster` socket or the main
+  `SSH_AUTH_SOCK` either.
+</Callout>
+
+## Filesystem
+
+bubblewrap starts from an empty root. A path becomes visible only through a `--bind` or `--ro-bind`, and pshield passes
+those flags for the paths the policy lists under `filesystem.rw` (read-write), `filesystem.ro` (read-only), and
+`filesystem.dev_bind` (device nodes). The few mounts pshield adds on its own are listed under
+[The invariant](#the-invariant).
+
+`~/.ssh/id_rsa` therefore returns `ENOENT`, where a permission rule would return `EACCES`. The distinction matters when
+reading a failure: no permission check happens, because the file is outside the mount namespace.
+
+```bash
+$ pshield run npm exec -c 'cat ~/.ssh/id_rsa'
+cat: /home/you/.ssh/id_rsa: No such file or directory
+```
+
+A write to a read-only mount fails with `EROFS`. bubblewrap sets `MNT_LOCKED` on its mounts, so a sandboxed process
+cannot `umount` one to reach what lies underneath, even if it creates a user namespace of its own and gains
+`CAP_SYS_ADMIN` there.
+
+### The synthetic /etc/passwd
+
+The sandbox runs with the invoking user's own uid: bubblewrap maps it unchanged into the sandbox's user namespace, and
+pshield asks for no other mapping. With `/etc/passwd` absent, `getpwuid()` finds no entry and every tool that resolves
+the current user breaks: `ssh-keygen` reports "No user exists for uid 1000", git cannot determine a commit author, and
+gpg fails.
+
+pshield therefore synthesises a minimal single-user `/etc/passwd` and `/etc/group` that contain the invoking user,
+`root`, and `nobody`. It writes them outside the sandbox and bind-mounts them read-only into place. This is the standard
+rootless-container approach, and it discloses one account in place of the host's full roster.
+
+The bind is skipped when the profile already provides a real `/etc/passwd`, either through an explicit
+`ro: ["/etc/passwd"]` or through a parent such as `ro: ["/etc"]`. An intentional mount always wins.
+
+## Environment
+
+Every sandbox starts with `--clearenv`, and the policy adds variables back with two fields:
+
+- `environment.allow` globs are matched against host variable names, and only matches are forwarded.
+- `environment.overwrite` entries are set unconditionally afterwards, so they beat any host value for the same name and
+  need no `allow` entry.
+
+```yaml
+environment:
+  allow:
+    - PATH
+    - HOME
+    - NODE_* # NODE_ENV, NODE_OPTIONS, …
+  overwrite:
+    npm_config_before: "{{ days_ago 7 }}"
+```
+
+pshield then sets its own variables: the proxy variables described under [Network](#network), the D-Bus address when a
+`dbus:` section is present, and `LD_PRELOAD` in [debug mode](/docs/guides/debug-mode).
+
+`AWS_SECRET_ACCESS_KEY` is absent from the sandbox unless a glob matches it. `allow: ["*"]` forwards the whole
+environment and removes this layer. A tool profile accepts it for the rare case that needs it. A
+[workspace config rejects it](/docs/reference/workspace-config#environment), because there a project could use it to
+widen its own access.
+
+pshield sets `PSHIELD=1` in every sandbox, after everything above, so scripts can detect a sandbox. Neither the host's
+value nor an `overwrite` can change it, and an `overwrite` of `PSHIELD` is a load error. The variable is a hint for
+scripts and carries no security weight: the tool can unset it, and any process outside a sandbox can set it.
+
+## D-Bus
+
+A policy without a `dbus:` section gets no bus socket, so CLI tools never see D-Bus. The exception is a policy that
+mounts a bus socket path directly. pshield then puts an unfiltered `xdg-dbus-proxy` in front of it, which passes every
+message and logs it, so the traffic is visible in the journal.
+
+With the section present, `xdg-dbus-proxy` runs with `--filter` and creates a filtered socket that is bind-mounted over
+the real bus. Only bus names listed under `talk` (send and receive), `see` (visible, but not callable), or `call`
+(specific methods) are reachable. Everything else is refused and logged with `verdict=hidden` or `verdict=denied`. An
+empty `dbus: { session: {} }` mounts the bus and permits nothing, which is the starting point for discovering what an
+application needs.
+
+## Namespaces
+
+pshield unshares `net`, `pid`, `uts`, and `ipc` by default. The `share:` list returns specific namespaces to the host:
+
+| Value | Effect                              | Needed for                                  |
+| ----- | ----------------------------------- | ------------------------------------------- |
+| `pid` | Sandbox sees the host process table | Debugger attach (registered workspace only) |
+| `ipc` | Shared SysV/POSIX IPC               | X11 MIT-SHM rendering in GUI apps           |
+| `uts` | Sandbox sees the host hostname      | Tools that read the hostname                |
+| `net` | Sandbox uses the host network stack | Registered workspace only                   |
+
+`net` and `pid` are load-time errors in a tool profile. Network isolation is what gives the allow list meaning, and a
+shared PID namespace exposes every host process. A workspace config may set either, because pshield honours it only for
+a project that root has registered in `/etc/pshield/config.yaml`, so the grant rests on root's decision and not on a
+file the tool could write. Under a shared network namespace the bridge is not launched, the proxy socket is not mounted,
+no proxy variables are injected, and a warning goes to stderr, unless the workspace also sets
+`keep_proxy_env_on_share_net`. For that run, the profile's network allow list does not apply. The workspace reference
+covers [`net`](/docs/reference/workspace-config#net) and [`pid`](/docs/reference/workspace-config#pid) in full.
+
+## The invariant
+
+> The YAML declares access. Anything not declared does not exist in the sandbox.
+
+A profile can be checked against that sentence. When a sandbox holds something its profile never mentions, the source is
+one of these:
+
+- A site-wide mount for every tool, listed under `filesystem.ro_append` or `rw_append` in `/etc/pshield/config.yaml`.
+- Another profile that this one pulls in with `include:`, which unions its grants.
+- A registered workspace's `.pshield/config.yaml`.
+- The synthetic `/etc/passwd` and `/etc/group`.
+- pshield's own mounts: a private `/tmp`, `/run`, `/proc`, and `/dev`, the sockets that lead to `pshield-service`, the
+  tool's binary when no other mount covers it, and read-only binds of the workspace's `.pshield/` directory and of the
+  shell-integration shim directory (`~/.local/share/pshield/bin`).
+
+`PSHIELD_DEBUG=1` prints the fully resolved sandbox before it starts (see [Debug mode](/docs/guides/debug-mode)).
+
+## Where to go next
+
+- [Workspaces](/docs/concepts/workspaces): how a registered project widens or narrows a profile.
+- [Threat model](/docs/concepts/threat-model): what these primitives defend against and what they leave open.
+- [Profile schema](/docs/reference/profile-schema): the syntax of every field named on this page.
+- [Log format](/docs/reference/logging): the records each layer writes when it refuses something.

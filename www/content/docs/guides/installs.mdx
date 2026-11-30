@@ -1,0 +1,107 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Where installs go"
+description: "Why global installs inside a sandbox land in the project's .pshield-local folder, and how to change that."
+---
+
+Package managers can install a command for the whole user account: `npm install -g`, `go install`, `cargo install`,
+`pip install --user`, `uv tool install`. Normally the command lands in a folder on your shell's `PATH`, such as
+`~/go/bin` or `~/.local/bin`, and from then on it runs whenever you type its name, outside any sandbox.
+
+Inside a pshield sandbox those folders are read-only. If they were writable, any package that runs code during an
+install or a build could put a program called `git` or `ssh` there, and your shell would run it the next time, with your
+full access. So the shipped profiles send every such install to a folder inside the project instead, `.pshield-local`,
+and put its `bin` folder first on the `PATH` inside the sandbox. Builds, scripts, and IDEs that install a tool and then
+call it work as before, and nothing they install reaches your shell.
+
+## What goes where
+
+`.pshield-local` follows the layout of `~/.local`, so every tool's commands end up in one `bin` folder:
+
+| Command                                | Set by the profile                                                             | Lands in                             |
+| -------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------ |
+| `go install`                           | `GOBIN`                                                                        | `.pshield-local/bin`                 |
+| `cargo install`                        | `CARGO_INSTALL_ROOT`                                                           | `.pshield-local/bin`                 |
+| `npm install -g`                       | `NPM_CONFIG_PREFIX`                                                            | `bin`, `lib/node_modules`            |
+| `pnpm add -g`                          | `pnpm_config_global_dir`, `pnpm_config_global_bin_dir`                         | `bin`, `share/pnpm/global`           |
+| `yarn global add`                      | `YARN_PREFIX`, `YARN_GLOBAL_FOLDER`                                            | `bin`, `share/yarn/global`           |
+| `pip install --user`                   | `PYTHONUSERBASE`                                                               | `bin`, `lib/python3.x/site-packages` |
+| `uv tool install`, `uv python install` | `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, `UV_PYTHON_INSTALL_DIR`, `UV_PYTHON_BIN_DIR` | `bin`, `share/uv`                    |
+
+Two package managers keep more than commands there. uv installs the Pythons a project asks for into
+`.pshield-local/share/uv/python`, about 100 MB each, so every project has its own. pnpm keeps its package store in
+`.pshield-local/share/pnpm/store`, next to the project's files, where it can hard-link from it. A project first
+installed outside the sandbox is relinked to that store on its first sandboxed install.
+
+Commands and Pythons installed outside the sandbox are still there, read-only, so a sandboxed run can use them.
+
+Python environments are the exception. `pip install` into an active conda environment, conda's base environment, or a
+pyenv version writes into that environment, as it would without pshield, because the `pip`, `pip3`, and `uv` profiles
+mount conda's installs and `~/.pyenv` read-write, as the `conda` profile does. Code installed there runs whenever the
+environment does, outside any sandbox too. A virtualenv inside the project keeps a project's packages out of those
+shared environments.
+
+## Which project
+
+The folder is created in the project root: the root of the [workspace](/docs/concepts/workspaces) you are in, if the
+project is registered as one, or else the folder you started the tool in. In a registered workspace, a tool started in a
+subfolder still uses the root's `.pshield-local`, so `make setup` at the root and `go generate` in `cmd/api` see the
+same tools. In an unregistered project, starting in a subfolder makes a `.pshield-local` there.
+
+pshield does not add `.pshield-local` to `.gitignore`. Add it there or to `.git/info/exclude` if you do not want it in
+`git status`. A `.dockerignore` does not read `.gitignore`, so a Docker build copies the folder unless it is listed
+there too.
+
+## Installing a command for your shell
+
+A command installed in the sandbox is not on your shell's `PATH`, and putting `.pshield-local/bin` there would bring
+back the problem this solves: any sandboxed build of the project could then change what your shell runs. Install a
+command you want in your shell outside pshield. `command` runs a name without the shell's alias, so it skips the
+sandbox:
+
+```bash
+command cargo install ripgrep
+command npm install -g typescript
+```
+
+## Changing the location
+
+A registered workspace can point installs elsewhere in its `.pshield/config.yaml`. Set the variables under
+`append: environment: overwrite:`, which replaces only the ones you name, and mount the folder read-write. To share the
+installed tools between projects:
+
+```yaml
+append:
+  filesystem:
+    rw:
+      - "$HOME/.local/share/shared-tools"
+  environment:
+    overwrite:
+      GOBIN: '{{ env "HOME" }}/.local/share/shared-tools/bin'
+      PATH: '{{ env "HOME" }}/.local/share/shared-tools/bin:{{ env "PATH" }}'
+```
+
+Every project that shares the folder can then change the tools the others run, inside their sandboxes. Pointing the
+variables at a folder on your shell's `PATH`, such as `~/go/bin`, gives every sandboxed build of the project a way to
+change what your shell runs, so do it only for a project you trust as you trust your shell. A copy of a profile in
+`/etc/pshield` changes the location for every project.
+
+## Symlinks in the project
+
+`.pshield-local` sits in the project, which every sandbox of the project can write. When a tool starts in a subfolder of
+a registered workspace, pshield mounts the root's `.pshield-local` on its own, so it opens the folder without following
+symlinks and refuses to start if one is there:
+
+```text
+pshield: "/home/you/proj/.pshield-local" is a symlink: a project path is only mounted through real directories below "/home/you/proj"
+```
+
+A link there may have been planted to make pshield mount a host folder, such as `~/.local/bin`, read-write. If you made
+it yourself, to put the folder on another disk, point the variables at that folder in the workspace config instead.
+
+## Where to go next
+
+- [Threat model](/docs/concepts/threat-model#files-a-tool-leaves-behind): what a tool can leave in the project.
+- [Workspace config](/docs/reference/workspace-config): `{project_root}` and environment overrides.
+- [Profile schema](/docs/reference/profile-schema): the project path tokens in a profile.

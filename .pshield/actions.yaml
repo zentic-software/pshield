@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# Example actions, included from config.yaml. An action is a script a sandboxed
+# tool may ask to run outside its sandbox. Defining one grants nothing: see
+# hooks.yaml for the grant, and the reference block in config.yaml for the fields.
+actions:
+  example:
+    run: ["{locked:scripts/example-action.sh}"]
+    timeout: 1m
+    # lock: [scripts/lib.sh]   # other files the approval covers
+
+  # pass_caller_env lays the sandboxed tool's environment over yours, so the tool
+  # can set BASH_ENV, LD_PRELOAD, or PATH and RUN ANY CODE ON THE HOST. Leave it
+  # off unless you trust the tool that far.
+  #
+  # example-with-caller-env:
+  #   run: ["{locked:scripts/example-action.sh}"]
+  #   pass_caller_env: true
+  #   timeout: 1m

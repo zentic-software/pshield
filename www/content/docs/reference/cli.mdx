@@ -1,0 +1,352 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Command line"
+description: "Every pshield subcommand, its flags, and whether it needs root."
+---
+
+`pshield` is the command that starts a tool in its sandbox and edits pshield's configuration. Invoked under its own
+name, it dispatches on the first argument. It is also a multi-call binary: invoked through a symlink named
+`pshield-<tool>`, it runs as `pshield run <tool>`. These symlinks, called shims, let a shell function that calls a
+binary through a variable run that binary sandboxed (see [Shell-integrated tools](/docs/guides/shell-tools)).
+
+Commands that write `/etc/pshield/config.yaml` need root, and every other command runs as the invoking user.
+
+## `pshield run`
+
+```
+pshield run [pshield-flags] <name|path> [toolArgs...]
+```
+
+Runs a tool in a sandbox built from its profile, the tool's policy file. When the working directory lies inside a
+registered workspace, the project's `.pshield/config.yaml` adjusts that policy first (see
+[Workspaces](/docs/concepts/workspaces)). The first positional argument names the profile: a name, looked up as
+`/etc/pshield/<name>.yaml` and then `/usr/share/pshield/<name>.yaml`, or a path to a YAML file if it contains a `/`.
+
+```bash
+pshield run npm install react
+pshield run ./mytool.yaml --version
+```
+
+`--quiet` is the only flag `run` accepts, and it must appear between `run` and the profile name. Flag parsing stops at
+the first positional argument or the first unrecognised flag, and everything from the profile onward reaches the tool
+verbatim. A tool flag that collides with pshield's own, such as `npm --quiet`, therefore passes through unchanged.
+
+| Flag      | Purpose                       |
+| --------- | ----------------------------- |
+| `--quiet` | Suppress pshield's own output |
+
+Bare `pshield <profile>` without `run` prints usage and exits 1.
+
+### Stopping a sandbox
+
+A run lasts until the tool it started has exited and every process in the sandbox is gone. Until then the tool keeps its
+network policy, port forwards, and D-Bus access, so a tool that cleans up over the network after Ctrl-C can finish.
+
+- Ctrl-C and `Ctrl-\` at a terminal reach the tool directly, because it is in the terminal's foreground process group.
+  pshield sends no second copy, since many tools read a repeated signal as a request to quit at once.
+- `SIGTERM` and `SIGHUP` sent to pshield are passed on to the tool and everything it started. So are `SIGINT` and
+  `SIGQUIT` when pshield is not in a terminal's foreground, for example when a script runs `kill -INT`.
+- When the tool exits, pshield sends `SIGTERM` to anything it left running in the sandbox, such as a background helper
+  that serves the clipboard. The run ends with the tool, and the exit code is the tool's.
+- The stop deadline starts with the first of these signals, or when the tool exits and leaves processes behind. If the
+  sandbox is still running when [`stop_timeout`](/docs/reference/profile-schema#stop_timeout) (60 seconds by default)
+  runs out, pshield kills every process in it.
+
+| Exit code | Meaning                                                                  |
+| --------- | ------------------------------------------------------------------------ |
+| `N`       | The tool's own exit code                                                 |
+| `130`     | Interrupted by Ctrl-C (`128` plus the signal number, as in a shell)      |
+| `137`     | The sandbox was still running at the stop deadline and pshield killed it |
+
+With [`share: [pid]`](/docs/reference/workspace-config#pid), a terminal Ctrl-C also stops the process that tracks the
+sandbox. The tool is then handed to pshield, which waits for it the same way.
+
+A pshield killed with `SIGKILL` cannot clean up. `pshield-service` notices within half a second, stops honouring the
+run's token (the secret that identifies the run's connections), kills every process in the sandbox, stops its port
+forwards, and logs a `REVOKED` record.
+
+<Callout kind="security" title="Production binaries have no path overrides">
+  `pshield run` has no `--config-dir`, `--share-dir`, or `--bridge-binary`. The profile directories and the bridge
+  binary are compiled in, so nothing on the command line can point pshield at an attacker-supplied profile or relay.
+  The integration suite injects test paths by building and exec'ing a separate harness binary, the only way to
+  override them.
+</Callout>
+
+## `pshield workspace`
+
+```bash
+sudo pshield workspace add [path]     # defaults to $PWD
+sudo pshield workspace remove [path]
+sudo pshield workspace prune          # unregister every workspace that no longer exists
+pshield workspace list                # no root
+
+sudo pshield ws add                   # `ws` is an accepted alias for `workspace`
+```
+
+Registers a project directory as a workspace by listing it in the root-owned `/etc/pshield/config.yaml`. pshield then
+honours the project's `.pshield/config.yaml`, which adds to or replaces parts of each tool's profile for runs inside the
+project. The path must lie under a `pwd.allow` entry, the directories tools may run in (see
+[`pshield pwd`](#pshield-pwd)). Workspaces may nest, and a run uses the closest one at or above the working directory. A
+path argument must be absolute, because under `sudo` the working directory of the shell and of root can differ. pshield
+stores the real path, with symlinks resolved, and `remove` (or `rm`) accepts either spelling. If the directory already
+has a config with settings, `add` prints it for review, together with every file it includes. `remove` also deletes the
+workspace's hook and action approvals and leaves `.pshield/` on disk, unhonoured. `list` marks a registered directory
+that no longer exists, and `prune` removes every such registration as `remove` would, printing each one. A run that
+could write where a missing workspace was refuses to start until it is removed. See
+[Moving or deleting a workspace](/docs/concepts/workspaces#moving-or-deleting-a-workspace).
+
+### `pshield workspace mount`
+
+```bash
+pshield workspace mount add rw PATH...               # no root, edits the project's own file
+pshield workspace mount add ro PATH...
+pshield workspace mount add --relative rw PATH...    # store as {project_root}/...
+pshield workspace mount add --file mounts.yaml ro PATH...  # an included file instead of config.yaml
+pshield workspace mount remove rw PATH...
+pshield workspace mount list
+```
+
+Adds or removes host paths mounted for every tool run in the project. It edits the `append.filesystem.rw` or `ro` list,
+the mounts added to each profile's, in the `.pshield/config.yaml` of the registered workspace enclosing `$PWD`. Relative
+paths resolve against `$PWD`. Entries starting with `$`, `~`, or `{project_root}` are kept as written. With
+`--relative`, a plain path is stored relative to the workspace root as `{project_root}/...`, so a committed config works
+wherever the project is checked out. `remove` matches by location, so either spelling of an entry removes it. Only the
+top-level `append:` section is edited, and mounts inside a [`commands:` rule](/docs/reference/workspace-config#commands)
+are edited by hand.
+
+`add` writes to `config.yaml` unless `--file NAME` names a file in `.pshield/`: `config.yaml` itself or a file listed in
+its [`include:`](/docs/reference/workspace-config#include). It never adds a file to `include:`, so an unlisted name is
+an error. An entry already present in any of the files is not added again, and the output names the file that has it.
+`remove` takes the entry out of every file holding it, or with `--file` out of that file only, and names the file it is
+in when that differs. All the files are validated together before anything is written, so an edit that would conflict
+with another file is refused. `list` shows each file's entries under its name.
+
+### `pshield workspace hooks`
+
+```bash
+pshield workspace hooks list [path]          # no root
+sudo pshield workspace hooks allow [path]    # prompts, or --yes to approve without a terminal
+```
+
+Reviews and approves the [hooks](/docs/guides/hooks) of the registered workspace enclosing `path` (default `$PWD`).
+Hooks are host commands that run unsandboxed before and after a matching command, and a locked file is one they depend
+on, whose exact content the approval covers. `allow` prints each rule with hooks: where it is, what it matches, each
+command with the binary it runs, and every locked file with its size and hash. It then records the hashes in
+`/etc/pshield/config.yaml`, replacing the workspace's earlier approvals. A rule whose locked file is missing, symlinked,
+or larger than 1 MiB cannot be approved. `list` shows each rule and whether it would run now, with the reason when it
+would not.
+
+### `pshield workspace actions`
+
+```bash
+pshield workspace actions list [path]          # no root
+sudo pshield workspace actions allow [NAME...] [path]    # prompts, or --yes to approve without a terminal
+```
+
+Reviews and approves the [actions](/docs/guides/actions) of the registered workspace enclosing `path` (default `$PWD`).
+An action is a script that a sandboxed tool may ask pshield to run on the host. The forward line is the line in the
+script that hands a call from inside a sandbox to the approved copy. `allow` prints each action (who may call it, how it
+runs, and each locked file in full), or what changed since the last approval. It then adds the forward line to any shell
+script that lacks one, saves a root-owned copy of the locked files under `/etc/pshield/actions/`, and records the hashes
+in `/etc/pshield/config.yaml`, replacing the workspace's earlier approvals. Naming actions approves only those and
+leaves the others as they are. A new approval applies to the next call, without restarting the tool. `list` shows each
+action, who may call it, and whether it would run now.
+
+## `pshield actions`
+
+```bash
+pshield actions                       # the actions granted to this run (also: pshield actions list)
+pshield actions run NAME [ARG...]     # run one on the host
+```
+
+Lists or calls the actions granted to the current run. It works only inside a sandbox that was granted an action.
+Everything after `NAME` goes to the action unchanged. The exit code is the action's, or 125 if it could not be run.
+
+## `pshield pwd`
+
+```bash
+sudo pshield pwd allow [path]     # defaults to $PWD
+sudo pshield pwd deny  [path]
+pshield pwd list                  # no root
+```
+
+Sets which directories a tool may run in. A tool whose profile mounts the working directory starts only in a directory
+that an allow entry covers and no deny entry names. The command edits the `pwd:` section of `config.yaml`. `allow` and
+`deny` need root, and `list` does not.
+
+`deny` refuses a pattern that would cover a registered workspace. See [config.yaml](/docs/reference/config-yaml#pwd) for
+allow-subpath and deny-glob semantics.
+
+<Callout kind="note" title="`pwd`, `mount`, and `workspace` take no path flags">
+  These three groups parse positional arguments only. The first one is the path, and it defaults to `$PWD`. They always
+  write the compiled-in `/etc/pshield/config.yaml`. Passing `--config-dir` is not an error, but it is taken as the
+  path. Only `run`, `hook`, and `aliases` accept flags, plus `--relative` and `--file` on `pshield workspace mount` and
+  `--yes` (or `-y`) on `pshield workspace hooks allow` and `pshield workspace actions allow`.
+</Callout>
+
+## `pshield mount`
+
+```bash
+sudo pshield mount add ro [path]
+sudo pshield mount add rw [path]
+sudo pshield mount remove ro [path]
+sudo pshield mount remove rw [path]
+pshield mount list                 # no root
+```
+
+Edits `filesystem.ro_append` and `rw_append` in `config.yaml`, the paths added to every tool's mount list on the
+machine. Adds are idempotent, and a remove of an absent path is a no-op. With no path, `$PWD` is used. A mount that one
+project needs belongs in that workspace's config instead, through `pshield workspace mount`.
+
+## `pshield aliases`
+
+Hooks the sandboxed tools into the user's shell, so that typing `npm` runs `pshield run npm`. It manages a
+marker-delimited block in `~/.bashrc` and is the command to run after installing from a package, and it needs no root
+and no source tree.
+
+```bash
+pshield aliases install      # `update` is an accepted synonym
+pshield aliases uninstall    # `remove` is an accepted synonym
+pshield aliases list
+```
+
+`install` and `update` discover every installed profile (the union of `*.yaml` and `*.yml` files in the share and config
+directories, excluding `config.yaml`), strip any existing managed block, and append a fresh one. Re-running after an
+upgrade picks up new tools and never duplicates the block.
+
+For `exe_var` profiles it creates the shim symlink if absent and emits `export VAR=<shim>`. An existing shim is left
+alone, so a later non-root run reuses one that `make install` created as root.
+
+`uninstall` removes the block, preserving the rest of the file, and deletes the shims.
+
+| Flag               | Default                                                                      |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `--rc-file PATH`   | `~/.bashrc` (`--bashrc` is an accepted synonym)                              |
+| `--shim-dir DIR`   | `$XDG_DATA_HOME/pshield/bin`, else `~/.local/share/pshield/bin`              |
+| `--config-dir DIR` | `/etc/pshield`                                                               |
+| `--share-dir DIR`  | `/usr/share/pshield` (`/usr/local/share/pshield` from the tarball or source) |
+| `--bin-dir DIR`    | `/usr/bin` (`/usr/local/bin` from the tarball or source)                     |
+
+Positional `TOOL...` arguments restrict the operation to specific profiles. The four directory flags are shared with
+`pshield hook`. `make install-aliases` uses them to work under `sudo`, where the default `~` would resolve to root's
+home. `pshield aliases` prints only `--rc-file` in its own usage text, but accepts all five.
+
+`make install-aliases` runs `pshield aliases install`, so the two write the same block and either can replace a block
+written by the other.
+
+## `pshield hook`
+
+```bash
+pshield hook install <profile>
+pshield hook uninstall <profile>
+```
+
+The single-profile primitive beneath `pshield aliases`. It loads one profile, creates or removes its `exe_var` shim, and
+prints the `~/.bashrc` line to stdout instead of writing it, which shows what a profile would install.
+
+Both verbs accept `--config-dir`, `--share-dir`, `--bin-dir`, and `--shim-dir`. The usage text of `uninstall` omits
+`--shim-dir`, but `uninstall` honours it when it removes the shim.
+
+## `pshield version`
+
+```bash
+pshield version
+pshield --version
+pshield -v
+```
+
+Prints the version, commit, and commit date stamped in at link time, then the vendor profile directory this build reads.
+A plain `go build` with no `-ldflags` reports `dev` and `/usr/local/share/pshield`.
+
+```text
+pshield v1.0.0 (commit 1a2b3c4, built 2026-10-01T10:00:00Z)
+vendor profiles: /usr/share/pshield
+```
+
+The directory is `/usr/share/pshield` for the `.deb` and `/usr/local/share/pshield` for the tarball or a build from
+source.
+
+## `pshield-service`
+
+The host process that checks every network connection from a sandbox against the run's policy, connects or refuses it,
+and logs the decision. It runs as a systemd `--user` service.
+
+```bash
+systemctl --user start pshield-service
+systemctl --user status pshield-service
+journalctl --user -u pshield-service -f
+
+pshield-service --health-check
+```
+
+| Flag               | Default                               | Purpose                                                                          |
+| ------------------ | ------------------------------------- | -------------------------------------------------------------------------------- |
+| `--socket PATH`    | `$XDG_RUNTIME_DIR/pshield/proxy.sock` | Unix socket to listen on (the token dir is `tokens/` beside it)                  |
+| `--config-dir DIR` | `/etc/pshield`                        | User override directory                                                          |
+| `--share-dir DIR`  | `/usr/share/pshield`                  | Vendor profile directory (`/usr/local/share/pshield` from the tarball or source) |
+| `--log PATH`       | stdout                                | Write decisions to a file in place of stdout                                     |
+| `--socks ADDR`     | `proxy.socks5_proxy`                  | Upstream SOCKS5 proxy (overrides config)                                         |
+| `--http ADDR`      | `proxy.http_proxy`                    | Upstream HTTP CONNECT proxy (overrides config)                                   |
+| `--health-check`   | off                                   | Probe the socket, exit 0 if reachable, and stop                                  |
+
+`--socks` and `--http` are mutually exclusive, and passing both is a fatal error. When `XDG_RUNTIME_DIR` is unset, the
+socket default falls back to `/run/user/<uid>/pshield/proxy.sock`. `--log` replaces stdout and does not tee, so under
+systemd it takes decisions out of the journal. See [Log format](/docs/reference/logging#writing-decisions-to-a-file).
+
+The service logs its version on startup, applies the network rules each run registered at launch, and polls the token
+directory every 500 ms for port-forwarding registrations.
+
+## `pshield-bridge`
+
+The relay that runs inside the sandbox. It listens on one loopback port for HTTP CONNECT, plain-HTTP proxy requests, and
+SOCKS5 (including UDP ASSOCIATE), relays them to the host unix socket, injects the `X-Pshield-Token` header, and handles
+both loopback-forwarding directions. `pshield` launches it with the arguments it needs. Its path is compiled into
+`pshield`, and only the integration test harness can point at a different copy.
+
+One subcommand is meant to be called from inside the sandbox:
+
+```bash
+pshield-bridge connect HOST PORT
+```
+
+It opens a tunnel to `HOST:PORT` through the bridge named by `ALL_PROXY` (or `HTTPS_PROXY` when `ALL_PROXY` is unset)
+and relays it over stdin and stdout, which makes it usable as an ssh `ProxyCommand`. The content-mount function
+`{{ connect }}` expands to it. It exits 1 when the tunnel cannot be opened, with the reason on stderr. See
+[SSH](/docs/concepts/default-deny#ssh).
+
+## Environment variables
+
+| Variable          | Effect                                                                        |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `PSHIELD_DEBUG=1` | Enables debug mode for one invocation, as `debug: true` does globally         |
+| `ALL_PROXY`       | In `pshield-service`'s environment, a SOCKS5 upstream that overrides `proxy:` |
+| `SOCKS_PROXY`     | Same, read when `ALL_PROXY` is unset (then `socks_proxy`)                     |
+| `XDG_RUNTIME_DIR` | Where the token directory and the proxy and log sockets live                  |
+| `XDG_DATA_HOME`   | Parent of the default shim directory (`$XDG_DATA_HOME/pshield/bin`)           |
+
+## Makefile targets
+
+Convenience wrappers for a source checkout.
+
+| Target                  | Does                                                                 |
+| ----------------------- | -------------------------------------------------------------------- |
+| `make build`            | Three binaries plus both trace libraries, for `ARCH`                 |
+| `make test`             | Unit tests with `-race`                                              |
+| `make test-integration` | Full chain through real bubblewrap, run outside pshield              |
+| `make install`          | Install binaries, profiles, unit, AppArmor profile, and shell hooks  |
+| `make install-aliases`  | Delegates to `pshield aliases install`                               |
+| `command make enable`   | Reload user units, then enable, start, and restart `pshield-service` |
+| `make dist`             | `.deb` and tarball for every arch, plus `SHA256SUMS`                 |
+| `make version`          | Print the metadata that would be stamped in                          |
+| `make www-preview`      | Run this documentation site locally                                  |
+
+Targets that call `systemctl --user` must be run as `command make <target>` once the `make` alias is active. See
+[Installation](/docs/install#build-from-source).
+
+## Where to go next
+
+- [Quickstart](/docs/quickstart): the commands above in the order a first run uses them.
+- [config.yaml](/docs/reference/config-yaml): the site config that `pshield pwd`, `pshield mount`, and
+  `pshield workspace` edit.
+- [Debug mode](/docs/guides/debug-mode): what `PSHIELD_DEBUG=1` adds when a tool fails inside its sandbox.

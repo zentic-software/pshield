@@ -1,0 +1,377 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Log format"
+description: "The record types pshield-service writes to the journal, their fields, and how to query them."
+---
+
+pshield logs every network decision it makes, plus optional traces, to the systemd journal. The records come from
+`pshield-service`, the host process that checks each connection a sandboxed tool opens against the tool's policy, and
+they are read with `journalctl`.
+
+```bash
+journalctl --user -u pshield-service -n 50
+journalctl --user -u pshield-service -f      # follow
+journalctl --user -u pshield-service -o cat  # records only, without the journal's prefix
+```
+
+The journal prefixes each line with a timestamp, the host, and the unit. `-o cat` drops that prefix, which the recipes
+below rely on when they anchor a pattern with `^`.
+
+Records fall into three families that share a `key=value` format: proxy decisions, debug traces, and D-Bus records.
+Every record carries `tool`, `run`, and an RFC 3339 `ts`. A run is one invocation of a sandboxed tool, such as one
+`npm install`, so one invocation's network decisions, syscall traces, and D-Bus traffic can be pulled out together by
+its `run` value. Hook, action, and revocation records follow the proxy format.
+
+## Proxy decisions
+
+One record for each connection a sandboxed tool attempts, always logged, with no configuration. The sandbox has no
+network route of its own, so every connection goes through its proxy to `pshield-service`, which allows or blocks it.
+
+```text
+ALLOWED tool=npm run=a1b2c3d4 host=registry.npmjs.org:443 proto=tcp rule="tcp://*.npmjs.org:443" route=upstream profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:23:01Z
+BLOCKED tool=npm run=a1b2c3d4 host=evil.example:443 detail=not_in_allowlist proto=tcp profile=/usr/share/pshield/npm.yaml ts=2026-10-01T10:23:02Z
+BLOCKED tool=npm run=a1b2c3d4 host=registry.npmjs.org:80 detail=port_not_allowed proto=tcp profile=/etc/pshield/npm.yaml ts=2026-10-01T10:23:03Z
+CLOSED tool=npm run=a1b2c3d4 host=registry.npmjs.org:443 proto=tcp bytes_out=812 bytes_in=40960 duration=1.2s ts=2026-10-01T10:23:04Z
+```
+
+The field order is fixed: verdict, `tool`, `run`, `host`, then `detail` when it applies, then the fields that describe
+the connection, then `profile` when it applies, then `ts`. `host=` and `detail=` are adjacent, so one grep can match
+both.
+
+| Field     | Meaning                                                                                                                            |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| verdict   | `ALLOWED`, `BLOCKED`, `ERROR`, `CLOSED`, `DROPPED`, or `REVOKED` (the first token on the line)                                     |
+| `tool`    | The profile name, found from the run's token, the secret that each request from the sandbox carries. See below for `invalid_token` |
+| `run`     | A short per-invocation identifier: the first 8 hex characters of a SHA-256 digest of the token, never the token itself             |
+| `host`    | The target, `host:port`                                                                                                            |
+| `detail`  | The reason. Present on `BLOCKED`, `ERROR`, `DROPPED`, and `REVOKED`                                                                |
+| `request` | `"METHOD /path"` of a plain-HTTP request, without the query string                                                                 |
+| `proto`   | `tcp` or `udp`                                                                                                                     |
+| `rule`    | The `network.allow` entry that matched, as written. Present whenever an entry matched, including a `forbidden_address` block       |
+| `route`   | `upstream` (through `proxy.socks5_proxy` or `proxy.http_proxy`) or `direct`                                                        |
+| `peer`    | The address actually connected to. Only on `route=direct`                                                                          |
+| `profile` | The file that produced the decision. Absent on `CLOSED`, `DROPPED`, `REVOKED`, and when no profile could be loaded                 |
+
+`profile=` explains a surprising decision first: it shows whether the default profile shipped in `/usr/share/pshield` or
+a local copy in `/etc/pshield` applied. `rule=` then names the entry that admitted the connection. A run inside a
+registered workspace, a project whose `.pshield/config.yaml` pshield honours, is checked against the profile's list with
+the workspace's changes applied, so `rule=` may name an entry that only the workspace config holds.
+
+On a `detail=invalid_token` line the token proved nothing, so `tool=` is only the name the client claimed. It is `-`
+when the client sent none, and quoted when it holds a space, a slash, a dot, a quote, or a control character, so a
+forged name cannot add fields to the line. Do not trust it as the name of a run.
+
+`run=` separates concurrent invocations. Two `npm install` runs in two terminals produce interleaved records with the
+same `tool=npm`, and only `run` tells them apart. It is derived from the run's token one way, so it identifies the run
+without revealing the token, and the same value correlates a proxy decision with the `DEBUG`, `DBUS_LOG`, `HOOK`, and
+`ACTION` records from the same sandbox. The sandbox banner shows the same value, and the names of the run's directories
+under `$XDG_RUNTIME_DIR/pshield/` start with it.
+
+A direct dial, which happens when no upstream proxy is configured or the target matches `proxy.no_proxy`, records the
+address it reached:
+
+```text
+ALLOWED tool=npm run=a1b2c3d4 host=intranet.example.internal:8443 proto=tcp rule="tcp://intranet.example.internal:8443" route=direct peer=192.0.2.20:8443 profile=/etc/pshield/npm.yaml ts=2026-10-01T10:23:05Z
+```
+
+A plain `http://` request carries the method and path the client sent:
+
+```text
+ALLOWED tool=curl run=5e6f7a8b host=example.com:80 request="GET /pkg" proto=tcp rule="tcp://example.com:[80,443]" route=upstream profile=/etc/pshield/curl.yaml ts=2026-10-01T10:23:06Z
+```
+
+`pshield-bridge`, the relay inside the sandbox that serves as the tool's proxy, reports `request=`, so it is a hint and
+not evidence. The query string is omitted because it often holds credentials. See
+[Plain HTTP](/docs/concepts/default-deny#plain-http).
+
+### `CLOSED` records
+
+Every `ALLOWED` tunnel ends with a `CLOSED` record carrying its byte counts in each direction and its duration.
+`bytes_out` is what the tool sent, and `bytes_in` is what the target returned. A large `bytes_out` to a host that should
+only serve downloads warrants a look.
+
+### UDP records
+
+UDP relayed through `ALL_PROXY` is logged once per destination. A client sends UDP over SOCKS5 through an association,
+the session it opens for that purpose. Each destination gets one `ALLOWED` or `BLOCKED` record, and the association ends
+with one `CLOSED` record per destination it reached:
+
+```text
+ALLOWED tool=mytool run=9c0d1e2f host=dns.example.internal:53 proto=udp rule="udp://dns.example.internal:53" route=direct peer=198.51.100.53:53 profile=/etc/pshield/mytool.yaml ts=2026-10-01T10:23:07Z
+CLOSED tool=mytool run=9c0d1e2f host=dns.example.internal:53 proto=udp packets_out=3 bytes_out=120 packets_in=3 bytes_in=480 duration=2s ts=2026-10-01T10:23:09Z
+```
+
+Replies from an address the association never sent to are dropped and counted in one summary record when the association
+ends:
+
+```text
+DROPPED tool=mytool run=9c0d1e2f host=- detail=unsolicited_reply proto=udp packets=4 ts=2026-10-01T10:23:09Z
+```
+
+A record about the association as a whole, and not one destination, carries `host=-`. See
+[UDP](/docs/concepts/default-deny#udp).
+
+### `BLOCKED` detail values
+
+| Value                       | Cause                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------ |
+| `not_in_allowlist`          | No `network.allow` entry for this protocol matches the host                                      |
+| `port_not_allowed`          | An entry matches the host, but none allows the port                                              |
+| `forbidden_address`         | The target is, or resolved to, an address pshield never dials (loopback, link-local, and others) |
+| `invalid_host`              | The target is neither an IP address nor a valid hostname                                         |
+| `udp_requires_direct_route` | An upstream proxy is configured and the UDP target does not match `proxy.no_proxy`               |
+| `too_many_associations`     | The run already holds 64 UDP associations                                                        |
+| `too_many_destinations`     | One UDP association already reached 256 destinations                                             |
+| `invalid_token`             | Missing, malformed, or unknown `X-Pshield-Token`                                                 |
+
+`port_not_allowed` usually means the tool reached for plain HTTP or a non-standard port on a host allowed for 443 only.
+If that is intended, add the port to the entry, for example `tcp://example.com:[80,443]`.
+
+An `invalid_host` record means the tool asked for a name that DNS cannot carry. A valid hostname is at most 253 bytes,
+made of dot-separated labels of 1-63 letters, digits, hyphens, or underscores. pshield checks this before the allow
+list, because a wildcard such as `*.npmjs.org` would otherwise match a malformed name, and an upstream proxy could read
+that name as a different host. A well-behaved tool never produces this record, so treat it like `invalid_token`.
+
+A `forbidden_address` record means the allow list permitted the target but the destination address failed the check
+described in [Forbidden destinations](/docs/concepts/default-deny#forbidden-destinations). For a hostname that resolves
+to loopback, it is the expected outcome.
+
+An `invalid_token` record warrants attention. The bridge always supplies a valid token, so the record means either the
+run that owned the token has ended or something spoke to `proxy.sock`, the unix socket through which a sandbox reaches
+`pshield-service`, directly. A token is honoured only while the `pshield` process that registered it is running. The
+record has no `profile=`, because an unresolvable token has no profile to load.
+
+### `ERROR` records
+
+`ERROR` marks a request that could not be decided. The `detail` value starts with a prefix naming the stage that failed,
+followed by the underlying error:
+
+| `detail` prefix    | Stage                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `policy_load:`     | The tool's profile could not be read or parsed                                            |
+| `network_sidecar:` | The run's allow list, saved at launch with the workspace's changes, could not be read     |
+| `network_rules:`   | The run's resolved allow list could not be parsed                                         |
+| `dial_direct:`     | The target was allowed, but dialling it directly failed                                   |
+| `dial_upstream:`   | The target was allowed, but the upstream proxy could not be reached                       |
+| `resolve:`         | A UDP destination was allowed, but its hostname did not resolve                           |
+| `udp_listen:`      | The host-side socket for a UDP association could not be opened                            |
+| `udp_send:`        | A UDP datagram could not be sent, so it was dropped (first per association)               |
+| `udp_reply:`       | A UDP reply could not be passed to the sandbox, so it was dropped (first per association) |
+
+An `ERROR` is an operational fault, separate from policy. A `dial_upstream:` burst usually means the configured
+`proxy.socks5_proxy` is down. A `policy_load:` record means a profile edit did not parse, and no tool using that profile
+reaches the network until it does.
+
+TCP decisions are not de-duplicated. A tool that retries a blocked host in a loop produces one record per attempt.
+Filtering by `run=` or piping through `sort -u` keeps a busy log readable.
+
+### `REVOKED` records
+
+```
+REVOKED tool=npm run=a1b2c3d4 host=- detail=launcher_gone killed=3 closed=2 ts=2026-10-01T10:24:00Z
+```
+
+A `REVOKED` record means `pshield-service` ended a run whose launcher, the `pshield` process that started it, died.
+`pshield` removes a run's registration itself whenever it exits, Ctrl-C included, but a `SIGKILL` or a crash prevents
+that. `pshield-service` then notices within half a second that the process which registered the run is gone. It stops
+honouring the run's token, kills the sandbox's processes (`killed=`), closes its open tunnels and UDP associations
+(`closed=`), stops its port forwards, and removes its files.
+
+### `HOOK` records
+
+```
+HOOK tool=npm run=a1b2c3d4 phase=pre rule="npm run dev" exit=0 duration=1.84s argv="docker compose -f /run/user/1000/pshield/hooks/.../compose.yaml up -d db" ts=2026-10-01T10:24:00Z
+HOOK tool=npm run=a1b2c3d4 phase=post rule="npm run dev" exit=137 detail=timeout duration=5m0s argv="..." ts=...
+HOOK tool=npm run=a1b2c3d4 phase=- rule="npm run dev" detail=not_approved reason="compose.yaml has changed since the hooks were approved" ts=...
+```
+
+A hook is a host command that a workspace runs, unsandboxed, before or after a command line matching one of its command
+rules (`rule=` is the rule's pattern). One record per [hook](/docs/guides/hooks) that ran on the host, and one per
+launch refused because a rule's hooks are not approved (`detail=not_approved`) or are turned off (`detail=disabled`). A
+hook that ended abnormally carries `detail=timeout` (killed at its timeout, `exit=137`), `interrupted`, `not_found`
+(`exit=127`, the program was not found), or `start_failed` (`exit=126`).
+
+### `ACTION` records
+
+```text
+ACTION tool=claude run=a1b2c3d4 action=build-image exit=0 duration=3m12s argv=".../tools/build-image.sh base" ts=2026-10-01T10:24:00Z
+ACTION tool=claude run=a1b2c3d4 action=build-image exit=143 detail=disconnected duration=9s argv="..." ts=...
+ACTION tool=claude run=a1b2c3d4 action=build-image detail=not_approved reason="tools/build-image.sh has changed since the action was approved" ts=...
+```
+
+An action is a script, defined in a workspace config and approved by root, that a sandboxed tool may ask pshield to run
+on the host. One record per [action](/docs/guides/actions) a sandboxed tool ran. On an action that ended early, `detail`
+gives the cause: `timeout`, `disconnected`, or `run_ended`. An action that could not start carries `detail=not_found`
+(`exit=127`) or `start_failed` (`exit=126`). A record with `reason` is a refusal at launch, with `detail` set to
+`not_approved`, `disabled`, or `no_forward_line`, and the command did not start.
+
+### What is not logged here
+
+Filesystem and environment denials produce no record, because no decision is made. The path was never mounted and the
+variable was never set, so the enforcement path has nothing to evaluate. Debug tracing shows the attempts.
+
+## Debug traces
+
+A record of each file, environment variable, and program the tool uses, for writing a policy. Enabled by
+`PSHIELD_DEBUG=1` for one invocation, or `debug: true` in `/etc/pshield/config.yaml` globally.
+
+```
+DEBUG tool=npm run=a1b2c3d4 msg=4711 getenv("HOME") = "/home/you" ts=2026-10-01T10:23:01Z
+DEBUG tool=npm run=a1b2c3d4 msg=4711 openat(AT_FDCWD, "/etc/resolv.conf", O_RDONLY) = 3 ts=2026-10-01T10:23:01Z
+DEBUG tool=npm run=a1b2c3d4 msg=4711 openat(AT_FDCWD, "/home/you/.npmrc", O_RDONLY) = -1 ENOENT ts=2026-10-01T10:23:01Z
+DEBUG tool=npm run=a1b2c3d4 msg=4733 execve("/bin/sh", ["sh", "-c", "node install.js"]) ts=2026-10-01T10:23:02Z
+```
+
+`msg=` holds one trace line: the calling process's PID, the call with its arguments, and its result. A failed call
+returns `-1` followed by its errno name, and a `getenv` of an unset variable returns `nil`. An exec is logged before it
+happens, so it has no result. [Debug mode](/docs/guides/debug-mode) explains the stderr summary and how to act on a
+trace.
+
+A `getenv` record carries the variable's value, secrets included, which is why debug mode is meant for one command at a
+time. Everything after `msg=` comes from the traced process, so a `DEBUG` record proves nothing about any other record
+it seems to contain. To match a verdict, read the journal with `-o cat` and anchor the grep at the start of the line, as
+in `grep '^BLOCKED'`.
+
+pshield creates a pipe, passes the write end to bubblewrap as file descriptor 3, and sets
+`LD_PRELOAD=libpshield-trace.so` inside the sandbox. The library intercepts `getenv`, `secure_getenv`, `open`, `openat`,
+`creat`, `mkdir`, `mkdirat`, `execve`, `execvp`, `posix_spawn`, and `posix_spawnp`, and writes one atomic line per call.
+On glibc it also intercepts `open64`, `openat64`, and `creat64`, the large-file variants that programs built with
+large-file support (and Rust programs) call in place of the plain names.
+
+Both `LD_PRELOAD` and the file descriptor are inherited across `fork` and `exec`, so every child process is traced. No
+external tracer, ptrace, or `share: [pid]` is needed.
+
+Lines are tee'd to the journal in real time and to a temporary file, which feeds the summary printed to stderr when the
+command ends.
+
+```bash
+PSHIELD_DEBUG=1 npm install react
+journalctl --user -u pshield-service -o cat -f | grep '^DEBUG'
+```
+
+A trace is the fastest way to write a profile or workspace config for a new tool: run it, collect the failed `openat`
+calls, and add the mounts it needs.
+
+The mechanism has two blind spots. A statically linked binary does not consult `LD_PRELOAD` and is not traced, and a
+tool that issues syscalls directly, bypassing libc, is invisible to the library. A missing trace line is therefore no
+proof that the tool did not touch something.
+
+If `log.sock` does not exist (an older `pshield-service`), tracing falls back to file-only mode silently. If
+`libpshield-trace.so` is not installed, pshield prints a warning and skips tracing.
+
+## D-Bus records
+
+One record per D-Bus message that a GUI tool's filtering proxy, `xdg-dbus-proxy`, refuses or, in debug mode, forwards.
+Active whenever a profile or workspace config has a `dbus:` section. Refused messages are always logged. Every other
+message is logged only in debug mode (`PSHIELD_DEBUG=1` or `debug: true`), because most of an application's D-Bus
+traffic is routine.
+
+```
+DBUS_LOG tool=jetbrains run=7f3e9c21 bus=session verdict=denied msg=C7: -> org.freedesktop.portal.Desktop call org.freedesktop.portal.Settings.Read at /org/freedesktop/portal/desktop ts=2026-10-01T10:23:01Z
+DBUS_LOG tool=jetbrains run=7f3e9c21 bus=session verdict=hidden msg=C8: -> org.freedesktop.Notifications call org.freedesktop.Notifications.Notify at /org/freedesktop/Notifications ts=2026-10-01T10:23:02Z
+```
+
+Each record describes one D-Bus message. `bus` is `session` or `system`, and `run` matches the proxy records from the
+same invocation. `msg` is `xdg-dbus-proxy`'s description of the message: `C<n>: ->` for one the tool sent, `B<n>: <-`
+for one from the bus (`n` is the message serial), then the destination, `call` or `signal`, the interface and method,
+and the object path. A note the proxy printed about the same message follows after `|`.
+
+| `verdict`    | Meaning                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------- |
+| `passed`     | Forwarded unchanged                                                                      |
+| `hidden`     | The name is not in the policy, so the tool is told it does not exist                     |
+| `denied`     | The name is visible (`see`) but the call is not allowed, so the tool gets `AccessDenied` |
+| `dropped`    | A signal from the bus that the policy does not let through                               |
+| `rewritten`  | The error reply the proxy sends back for a hidden or denied call                         |
+| `skipped`    | A reply the proxy handled itself and did not forward                                     |
+| `unexpected` | A reply to a call the tool never made, dropped                                           |
+| `note`       | Anything else the proxy printed, including its own warnings                              |
+
+`hidden`, `denied`, `dropped`, and `note` are always logged. `passed`, `rewritten`, `skipped`, and `unexpected` appear
+only in debug mode.
+
+```bash
+# Only refused requests, the useful view when building up a dbus: section
+journalctl --user -u pshield-service -o cat | grep -E '^DBUS_LOG .* verdict=(denied|hidden) '
+```
+
+To build a `dbus:` section, start the application with `dbus: { session: {} }`, collect the `hidden` and `denied`
+records, and add only the interfaces it needs. See [GUI applications](/docs/guides/gui-apps#d-bus).
+
+## How records reach the journal
+
+`pshield-service` listens on a second unix socket, `$XDG_RUNTIME_DIR/pshield/log.sock`, beside `proxy.sock`. The
+`pshield` launcher connects to it and forwards newline-delimited messages: trace lines from the fd-3 pipe, and
+`xdg-dbus-proxy` output read from its own pipes. The proxy's traffic log goes to the journal only. Its warnings are also
+echoed to the terminal's stderr, so diagnostics stay visible.
+
+Connecting is best-effort. If the socket is absent, the launcher proceeds without it.
+
+## Writing decisions to a file
+
+The journal is the supported destination for decisions. A log shipper can follow it as JSON, one record per line:
+
+```bash
+journalctl --user -u pshield-service -o json -f
+```
+
+The `--log` flag writes decisions to a file instead:
+
+```bash
+pshield-service --log "$XDG_RUNTIME_DIR/pshield/proxy.log"
+```
+
+<Callout kind="warning" title="`--log` redirects and does not tee">
+  Without the flag, decisions go to stdout, which under systemd is the journal. With it, they go to the named file and
+  nowhere else. The file is opened for appending with mode 0640, and its parent directories are created.
+  `journalctl --user -u pshield-service` then shows no decisions, so add the flag only when something else collects
+  the file.
+</Callout>
+
+<Callout kind="note" title="AppArmor limits where the file can go">
+  The AppArmor profile for `pshield-service` lets the installed binary write only under `$XDG_RUNTIME_DIR/pshield/` and
+  to its own files in `/tmp`. With the profile loaded, any other path makes the service exit at startup with an
+  `open log` error. `$XDG_RUNTIME_DIR` is held in memory and emptied when your last session ends, so the file does not
+  outlive it. To keep the file somewhere else, allow that path in `/etc/apparmor.d/local/pshield-service`, which the
+  profile includes, and reload the profile.
+</Callout>
+
+The integration tests use the flag to assert on decisions after a run.
+
+## Quick recipes
+
+```bash
+# Everything blocked today
+journalctl --user -u pshield-service -o cat --since today | grep '^BLOCKED'
+
+# Which hosts does one tool actually reach?
+journalctl --user -u pshield-service -o cat | grep 'tool=npm' | grep '^ALLOWED' |
+  sed -E 's/.*host=([^ ]+).*/\1/' | sort -u
+
+# One invocation, all three record types: proxy, trace, and D-Bus
+journalctl --user -u pshield-service | grep 'run=a1b2c3d4'
+
+# Did a decision come from a vendor default or my override, and which entry allowed it?
+journalctl --user -u pshield-service -o cat -n 20 | grep '^ALLOWED' |
+  sed -E 's/.*host=([^ ]+).*(rule="[^"]*").*(profile=[^ ]+).*/\1 \2 \3/'
+
+# Hosts allowed by name but refused on the port
+journalctl --user -u pshield-service | grep 'detail=port_not_allowed'
+
+# Bytes received per tunnel, largest first
+journalctl --user -u pshield-service -o cat | grep '^CLOSED' | grep 'proto=tcp' |
+  sed -E 's/.*host=([^ ]+).*bytes_in=([0-9]+).*/\2 \1/' | sort -rn | head
+
+# Operational problems rather than policy refusals
+journalctl --user -u pshield-service -o cat | grep '^ERROR'
+
+# Token problems only
+journalctl --user -u pshield-service | grep 'detail=invalid_token'
+```
+
+## Where to go next
+
+- [Debug mode](/docs/guides/debug-mode): the `DEBUG` trace records and how to read them next to the decisions.
+- [Default-deny](/docs/concepts/default-deny): why a connection is refused, including the forbidden destinations.
+- [GUI applications](/docs/guides/gui-apps): turning `DBUS_LOG` records into a D-Bus policy.

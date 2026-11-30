@@ -1,0 +1,182 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    # JetBrains services
+    - "tcp://*.jetbrains.com:443"
+    - "tcp://*.jetbrains.net:443"
+    - "tcp://account.jetbrains.com:443"
+    - "tcp://plugins.jetbrains.com:443"
+    - "tcp://download.jetbrains.com:443"
+    # JetBrains AI (AI Assistant and Junie)
+    - "tcp://jetbrains.ai:443"
+    - "tcp://*.jetbrains.ai:443"
+    # Build/dependency registries
+    - "tcp://plugins.gradle.org:443"
+    # The Gradle Plugin Portal redirects plugin downloads here
+    - "tcp://plugins-artifacts.gradle.org:443"
+    - "tcp://services.gradle.org:443"
+    - "tcp://*.maven.org:443"
+    - "tcp://repo.maven.apache.org:443"
+    - "tcp://*.sonatype.org:443"
+    # Python (PyCharm)
+    - "tcp://pypi.org:443"
+    - "tcp://pypi.python.org:443"
+    - "tcp://files.pythonhosted.org:443"
+    # GitHub
+    - "tcp://github.com:443"
+    - "tcp://*.github.com:443"
+    - "tcp://*.githubusercontent.com:443"
+    # Docker registries (for IDE Docker integration)
+    - "tcp://*.docker.io:443"
+    - "tcp://*.docker.com:443"
+    # JSON and YAML schemas, for validation and completion in the editor
+    - "tcp://schemastore.org:443"
+    - "tcp://*.schemastore.org:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    # Per-IDE config and caches
+    - "$HOME/.config/JetBrains"
+    - "$HOME/.local/share/JetBrains"
+    - "$HOME/.cache/JetBrains"
+    # Java preferences
+    - "$HOME/.java"
+    # Installs from the IDE's terminal and tools go to the project's
+    # .pshield-local, as in the package managers' profiles (an IDE profile
+    # includes this one, and include: goes one level deep, so they are here).
+    - "{project_root|$PWD}/.pshield-local"
+    # Wayland display socket (bidirectional: rendering + input events)
+    - "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+    # X11 display socket, with the cookie under ro. Needed in an X11 (Xorg)
+    # session, by IDEs that do not use Wayland on their own (2026.3 does), and
+    # by X11-only programs run from the IDE (tkinter). X11 does not isolate its
+    # clients: anything in the IDE can read every X11 window's keystrokes and
+    # contents, Xwayland's included. A copy in /etc/pshield without these two
+    # mounts, DISPLAY, and XAUTHORITY closes that on a Wayland session.
+    - "/tmp/.X11-unix"
+    # No audio: an IDE needs no sound, and the sockets would also give it the
+    # microphone.
+  ro:
+    # JetBrains installation directories
+    - "/opt/jetbrains"
+    - "/opt/pycharm*"
+    - "/opt/idea*"
+    - "/opt/webstorm*"
+    - "/opt/clion*"
+    - "/opt/goland*"
+    - "/opt/phpstorm*"
+    - "/opt/rider*"
+    - "/opt/rubymine*"
+    - "/opt/datagrip*"
+    - "/opt/rustrover*"
+    - "/snap/pycharm*"
+    - "/snap/intellij*"
+    - "$HOME/.local/share/JetBrains/Toolbox"
+    # nvm-managed node/npm for JS/TS language services, read-only so a plugin
+    # cannot replace a command on the host PATH
+    - "$HOME/.nvm/versions/node/*"
+    # Java/JDK
+    - "/usr/lib/jvm"
+    - "/usr/share/java"
+    - "/usr/local/lib/jvm"
+    - "$HOME/.sdkman"
+    # System libraries for GUI rendering
+    - "/usr/share/fonts"
+    - "/usr/share/icons"
+    - "/usr/share/themes"
+    - "/usr/share/mime"
+    - "/usr/share/glib-2.0"
+    - "/usr/share/X11"
+    - "/usr/lib/*-linux-gnu*"
+    - "/etc/fonts"
+    # X11 auth cookie
+    - "$XAUTHORITY"
+    # System info (/proc is mounted by bwrap; /sys needs explicit mount)
+    - "/sys/devices/system/cpu"
+    - "/sys/fs/cgroup"
+    # Git (IDE integration)
+    - "/usr/bin/git"
+    - "/usr/lib/git-core"
+    - "/usr/share/git-core"
+  dev_bind:
+    - "/dev/dri"       # GPU acceleration
+    # Not the host's /dev/shm: bwrap's own /dev has a private one, which the
+    # embedded browser's shared memory needs, and the host's holds other
+    # programs' shared memory. X11's MIT-SHM uses SysV IPC (share: [ipc]).
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - USER
+    - LOGNAME
+    - SHELL
+    - LANG
+    - LC_ALL
+    - LC_*
+    # Display / Wayland / X11
+    - DISPLAY
+    - WAYLAND_DISPLAY
+    - XDG_RUNTIME_DIR
+    - XDG_SESSION_TYPE
+    - XDG_CURRENT_DESKTOP
+    - XDG_DATA_DIRS
+    - XDG_CONFIG_DIRS
+    - XAUTHORITY
+    - DBUS_SESSION_BUS_ADDRESS
+    # Java
+    - JAVA_HOME
+    - JAVA_*
+    - JDK_HOME
+    # Python
+    - VIRTUAL_ENV
+    - CONDA_*
+    - PYTHONPATH
+    # Editor / terminal
+    - TERM
+    - COLORTERM
+    - GTK_IM_MODULE
+    - QT_IM_MODULE
+    - XMODIFIERS
+  overwrite:
+    GOBIN: "{project_root|$PWD}/.pshield-local/bin"
+    CARGO_INSTALL_ROOT: "{project_root|$PWD}/.pshield-local"
+    NPM_CONFIG_PREFIX: "{project_root|$PWD}/.pshield-local"
+    pnpm_config_store_dir: "{project_root|$PWD}/.pshield-local/share/pnpm/store"
+    pnpm_config_global_dir: "{project_root|$PWD}/.pshield-local/share/pnpm/global"
+    pnpm_config_global_bin_dir: "{project_root|$PWD}/.pshield-local/bin"
+    YARN_GLOBAL_FOLDER: "{project_root|$PWD}/.pshield-local/share/yarn/global"
+    YARN_PREFIX: "{project_root|$PWD}/.pshield-local"
+    PYTHONUSERBASE: "{project_root|$PWD}/.pshield-local"
+    UV_TOOL_DIR: "{project_root|$PWD}/.pshield-local/share/uv/tools"
+    UV_TOOL_BIN_DIR: "{project_root|$PWD}/.pshield-local/bin"
+    UV_PYTHON_INSTALL_DIR: "{project_root|$PWD}/.pshield-local/share/uv/python"
+    UV_PYTHON_BIN_DIR: "{project_root|$PWD}/.pshield-local/bin"
+    PATH: '{project_root|$PWD}/.pshield-local/bin:{{ env "PATH" }}'
+
+# ipc: X11 MIT-SHM rendering. The PID namespace stays private: debugging and
+# profiling act on processes the IDE starts itself. Attaching to processes
+# started outside the IDE needs share: [pid], which only a registered
+# workspace's .pshield/config.yaml may set (it removes the sandbox's isolation
+# from your other processes).
+share: [ipc]
+
+dbus:
+  session:
+    talk:
+      # OpenURI/FileChooser/Settings are interfaces on the single portal bus
+      # name org.freedesktop.portal.Desktop. xdg-dbus-proxy --talk filters by
+      # destination *bus name*, so talking to that one name covers all three.
+      - org.freedesktop.portal.Desktop
+      - org.freedesktop.Notifications
+      - org.kde.StatusNotifierWatcher
+      # Not org.freedesktop.secrets: the Secret Service has no per-application
+      # access control, so any plugin or build script could read the whole
+      # unlocked keyring. The IDE can keep its own passwords in its config
+      # directory instead (Settings | Appearance & Behavior | System Settings |
+      # Passwords).
+
+forward_sandbox_to_host: [8080, 5000, 5173, 3000]

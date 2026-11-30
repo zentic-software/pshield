@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    - "tcp://*.npmjs.org:443"
+    - "tcp://*.npmjs.com:443"
+    - "tcp://*.nodejs.org:443"
+    - "tcp://*.yarnpkg.com:443"
+    - "tcp://github.com:443"
+    - "tcp://*.github.com:443"
+    - "tcp://playwright.dev:443"
+    - "tcp://*.playwright.dev:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.npm"
+    - "$HOME/.cache/ms-playwright"
+    # Installs (global, --user, tool) go to the project's .pshield-local,
+    # never a directory on the host PATH, and its bin/ comes first on PATH
+    # in the sandbox. A workspace config can point them elsewhere.
+    - "{project_root|$PWD}/.pshield-local"
+  ro:
+    # nvm's node versions, read-only: a package can then never replace node,
+    # npm, or a global command on the host PATH, where it would run unsandboxed
+    # the next time it is called.
+    - "$HOME/.nvm/versions/node/*"
+    - "/usr/lib/node_modules"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - NODE_*
+    - NPM_CONFIG_*
+  overwrite:
+    NPM_CONFIG_PREFIX: "{project_root|$PWD}/.pshield-local"
+    PATH: '{project_root|$PWD}/.pshield-local/bin:{{ env "PATH" }}'
+    # Blank out host proxy config so it can't shadow pshield's injected
+    # HTTP_PROXY (which points at pshield-bridge). npm honors NPM_CONFIG_PROXY
+    # over HTTP_PROXY; an empty value reads as "no proxy".
+    NPM_CONFIG_PROXY: ""
+    NPM_CONFIG_HTTPS_PROXY: ""
+    NPM_CONFIG_NOPROXY: ""
+    NEXT_TELEMETRY_DISABLED: "1"

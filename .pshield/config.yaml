@@ -1,0 +1,244 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# ---------------------------------------------------------------------------
+# pshield per-project workspace configuration  (<workspace_root>/.pshield/config.yaml)
+# ---------------------------------------------------------------------------
+#
+# This file adjusts a tool's resolved profile on a PER-PROJECT basis. The
+# reference below is commented out; this repository's own settings follow it.
+# It lists every workspace option: TestReference* fails if the schema gains a
+# key that is missing here, so change the two together.
+# Docs: www/content/docs/concepts/workspaces.mdx (concepts) and
+#       www/content/docs/reference/workspace-config.mdx (every field)
+#
+# IT IS ONLY HONORED WHEN THIS DIRECTORY IS A REGISTERED WORKSPACE:
+#
+#     sudo pshield workspace add <this-directory>
+#
+# In an unregistered directory the file is IGNORED (with a stderr warning), so
+# a sandboxed tool cannot widen its own privileges just by dropping a config
+# here. The path must lie under a `pwd.allow` entry. Workspaces may nest: a run
+# uses the config of the closest registered root at or above its working
+# directory, and nothing is inherited from the others. During a run, the
+# .pshield/ directory of every registered workspace is read-only in the
+# sandbox, so a tool cannot rewrite the config that governs it.
+#
+# The file may also be named config.yml (having both is an error).
+#
+# STRICT SCHEMA: unknown keys (top-level or nested) are a load-time error.
+# Top-level keys, all optional:
+#
+#   include:   further files in this .pshield/ directory, merged as if they
+#              were part of this file (see below).
+#   append:    union the values into the profile's existing list (deduplicated).
+#              The common case: add project-specific hosts/ports/paths on top
+#              of the tool profile's baseline.
+#   overwrite: replace the profile's list entirely. Use to make a project MORE
+#              restrictive than the profile; an explicit empty list clears it
+#              (`network: {allow: []}` blocks all network access).
+#   commands:  per-invocation rules, each with its own append:/overwrite: and
+#              optional hooks: run on the host around the command.
+#   actions:   scripts a sandboxed tool may ask to run outside its sandbox; granted
+#              by name with an actions: list in append:/overwrite:.
+#
+# The SAME field may not appear in both append and overwrite. That is a
+# load-time error (it would force an arbitrary precedence rule).
+# ---------------------------------------------------------------------------
+
+# ========================= include: (split the file) =======================
+# include: [network.yaml, commands.yaml]
+#   # Each entry is a .yaml/.yml file name directly in .pshield/ (no
+#   # directories). Only this file may have include:. The files behave as ONE
+#   # file: append: lists are unioned, a field may be under overwrite: in only
+#   # one file, and append: in one file plus overwrite: in another is an error.
+#   # commands: rules are tried in order: this file's first, then each included
+#   # file's in include: order. A listed file that is missing, a symlink, or
+#   # has a second hard link fails the load. Unlisted files are never read.
+
+# ======================= append: (union with profile) ======================
+# append:
+#   network:
+#     allow:                       # [tcp://|udp://]HOST[:PORTS]
+#       - staging.example.com      #   no scheme = tcp, no port on tcp = 443
+#       - "tcp://*.internal.example.com:[80,443]"   # port list; ranges: [8000-8100]
+#       - "tcp://10.0.0.0/8:*"     #   IP/CIDR entries match IP-literal targets only
+#       - "udp://dns.example.internal:53"           # udp needs an explicit port
+#     # keep_proxy_env_on_share_net is a scalar bool and is REJECTED under
+#     # append: (a unioned bool is meaningless); use overwrite:.
+#
+#   filesystem:                    # each entry: a scalar path, OR a
+#                                  # {host, sandbox} remap (host source shown at a
+#                                  # different path inside the sandbox). $VAR/~/
+#                                  # expansion applies; globs only on scalar form.
+#     rw:                          # read-write bind mounts
+#       - "$HOME/.config/packer"
+#       - "{project_root}/../shared"                     # {project_root} = this workspace root
+#       - host: "$HOME/.config/agent-git-credentials"    # scoped file on host
+#         sandbox: "$HOME/.git-credentials"              # tool's canonical path
+#       - host: "$HOME/.claude.json"                     # file: true: a missing path is created
+#         file: true                                     #   as a file (0600), not a directory,
+#         initial: "{}\n"                                #   holding initial: (default: empty)
+#     ro:                          # read-only bind mounts
+#       - "/opt/reference-data"
+#       - host: "$HOME/.config/agent-gh"                 # a scoped token only
+#         sandbox: "$HOME/.config/gh"                    # what `gh` expects
+#       - sandbox: /etc/motd                             # content mount: generated text,
+#         mode: replace                                  #   replace | prepend | append
+#         content: "hello from the sandbox\n"
+#     dev_bind:                    # device nodes (--dev-bind; preserves major/minor)
+#       - "/dev/dri"
+#     # An entry may not target this workspace's own <root>/.pshield directory
+#     # (it must stay read-only); all host paths still pass through pwd.deny.
+#     # A same-path entry inside the root ({project_root}/...) is opened without
+#     # following symlinks: a link there stops the run from starting.
+#
+#   environment:                   # expose env vars to the sandboxed tool
+#     allow:                       # host var-name globs to pass through
+#       - APP_*                    #   ('*' alone is rejected: it would leak the
+#       - MY_VAR                   #    entire host environment; scoped globs OK)
+#     overwrite:                   # fixed values (Go text/template, never $VAR-expanded)
+#       MY_VAR: "value"
+#       BEFORE: "{{ days_ago 7 }}"                    # YYYY-MM-DD
+#       APP_DIR: '{{ env "XDG_RUNTIME_DIR" }}/app'    # host value; unset = launch error
+#       APP_PROXY: "{{ proxy_url }}"                  # also proxy_port, socks_url, connect;
+#                                                     # unset in a run without the proxy
+#       GOBIN: "{project_root}/.tools/bin"            # {project_root} works in values too
+#       # PSHIELD is set to 1 by pshield in every sandbox and may not be set here.
+#     env_file:                    # dotenv file(s); a scalar or a list (last wins).
+#       - "{project_root}/.pshield/dev.env"
+#       - "$HOME/.config/app/base.env"
+#       # Each line is either:
+#       #   KEY=VALUE   -> set a fixed value (like overwrite:; taken literally,
+#       #                  no $VAR interpolation and no templates)
+#       #   KEY         -> pass the host's value through (like allow:; may be APP_*)
+#       # When a var here collides with the tool profile's value, the PROJECT
+#       # WINS (unlike a profile's include:, where the base profile wins). An
+#       # inline overwrite: value beats an env_file value for the same key.
+#       #
+#       # A file is loaded only if it resolves UNDER a filesystem.rw/ro mount
+#       # (the sandbox must be able to see it); otherwise it is skipped with a
+#       # warning, never fatal. Keep env files under a `ro:` mount or inside
+#       # .pshield/ so a tool cannot rewrite them.
+#
+#   forward_sandbox_to_host: [3000, 3100]   # sandbox tool listens; exposed on host 127.0.0.1
+#   forward_host_to_sandbox: [5432, 6379]   # host service; reachable at sandbox 127.0.0.1
+#                                           # (ports 1024-65535, never in both lists)
+#
+#   proxy_tools: [ssh]             # generated files that route a client through the
+#                                  # proxy (ssh: a ProxyCommand); grants no hosts
+#
+#   actions: [build-image]         # actions (defined under actions: below) this
+#                                  # run may call; part of each action's approval
+#
+#   dbus:                          # D-Bus filtering via xdg-dbus-proxy; under append:
+#     session:                     # each bus's lists are unioned into the profile's
+#       talk: [org.freedesktop.portal.OpenURI]
+#       see: [org.freedesktop.portal.Desktop]
+#       call: [org.freedesktop.portal.OpenURI.OpenURI]
+#     system:
+#       talk: [org.bluez]
+#
+#   share: [ipc]                   # opt OUT of namespace isolation.
+#                                  # valid: uts, ipc, and (workspace-only) pid, net.
+#                                  # pid: the tool can see and signal your other
+#                                  # processes (pshield warns). Scope it to the one
+#                                  # command that needs it with a commands: rule.
+#                                  # net: disables pshield's network enforcement for
+#                                  # this run: no bridge, no proxy.sock, no
+#                                  # HTTP_PROXY injection; the tool gets the host's
+#                                  # network stack directly, and profile-level
+#                                  # allowlists no longer apply. forward_* lists are
+#                                  # then skipped.
+
+# ===================== overwrite: (replace the profile) ====================
+# overwrite:
+#   network:
+#     allow:                       # replaces the profile's allow list entirely
+#       - "tcp://only-this-host.example.com:443"
+#       - "tcp://proxy.example.com:7777"   # a non-443 port is just an explicit entry
+#     keep_proxy_env_on_share_net: true
+#                                  # scalar bool; overwrite-only. Only meaningful
+#                                  # with share: [net]. Keeps the bridge +
+#                                  # proxy.sock + HTTP_PROXY active even though the
+#                                  # netns is shared, so proxy-respecting tools
+#                                  # (npm/pip/curl) still route through pshield and
+#                                  # appear in the audit log.
+#
+#   filesystem:                    # same entry syntax as append; replaces the list
+#     rw:
+#       - "$PWD"
+#
+#   environment:                   # replaces the profile's allow list / overwrite map
+#     allow: [ONLY_THIS]
+#     overwrite: { X: "y" }
+#     env_file: prod.env           # relative -> {project_root}; same gate as append
+#
+#   forward_sandbox_to_host: [8080]   # replaces the profile's list
+#   forward_host_to_sandbox: []       # empty list: no host services in the sandbox
+#   proxy_tools: []                   # turns off the profile's proxy tools
+#   share: []                         # restores isolation the profile lifted
+#   dbus: {}                          # replaces the D-Bus policy as a whole: no bus
+
+# ===================== commands: (per-invocation rules) ====================
+# commands:
+#   - match: "make www-preview"    # words matched against the profile name + args
+#     append:                      # as typed; exact unless the pattern has **
+#       forward_sandbox_to_host: [4000]
+#   - match: ["make dev **", "npm run dev **"]   # one pattern or a list
+#     overwrite:
+#       share: [pid]
+#   # Each word is a glob over one whole argument (*, ?, [...]; * also matches
+#   # /). ** matches zero or more arguments (at most once, never first). The
+#   # FIRST matching rule wins, and its sections apply after the top-level ones.
+#   - match: "make dev **"         # hooks: commands around the matched invocation
+#     hooks:                       # UNSANDBOXED, as you, on the host
+#       lock: [compose.yaml]       # files whose content the approval covers; clean
+#                                  # paths inside the root, no globs
+#       pre:                       # in order; a failure ends the run with that code
+#         - run: [docker, compose, -f, "{locked:compose.yaml}", up, -d, db]
+#           # run is an argv list, never a string: write a shell out as
+#           # [bash, -c, "..."]. A bare argv[0] resolves only in the system
+#           # directories (never your PATH), else absolute or {project_root}/.
+#           # A program in the workspace must be in .pshield/ or {locked:PATH}.
+#           # {locked:PATH} is the checked copy, safe from a concurrent sandbox.
+#           lock: [db/seed.sql]    # more locked files, for this hook
+#           env: { COMPOSE_PROJECT_NAME: pshield }   # literal; PSHIELD_* is reserved
+#           cwd: "{project_root}"  # absolute or {project_root}; default: the root
+#           timeout: 2m            # 1s-1h; default: 5m. The hook is then killed
+#       post:                      # after the run, always; failing only warns, and
+#         - run: [docker, compose, -f, "{locked:compose.yaml}", down]   # the exit
+#                                  # code stays the tool's. $PSHIELD_EXIT_CODE has it
+#   # Hooks need approval: sudo pshield workspace hooks allow. It records a hash
+#   # of the rule's match: and hooks: and of each locked file; any change refuses
+#   # that rule's launch until it is approved again. Other rules are unaffected.
+#   # A run: argument naming a file in .pshield/ is locked automatically.
+
+# ===================== actions: (run outside the sandbox) ==================
+# actions:
+#   build-image:                   # [a-z0-9][a-z0-9_-]*, unique across included files
+#     run: ["{locked:tools/build-image.sh}"]   # argv list; the caller's arguments
+#                                  # are added after it. UNSANDBOXED, as you.
+#     lock: [tools/lib.sh]         # other files the approval covers
+#     env: { TARGET: images }      # literal; PSHIELD_* is reserved
+#     cwd: "{project_root}"        # absolute or {project_root}; default: the root
+#     timeout: 3h                  # 1s-24h; default: 5m. Then SIGTERM, then SIGKILL
+#     pass_caller_env: false       # default false. true lays the sandboxed caller's
+#                                  # environment over yours, so it can set BASH_ENV,
+#                                  # LD_PRELOAD, or PATH and RUN ANY CODE ON THE HOST.
+#   # Actions need approval: sudo pshield workspace actions allow. It saves a
+#   # root-owned copy of each locked file, and that copy is what runs: edits in
+#   # the tree only warn. It records a hash of the definition and of who is
+#   # granted it; changing those refuses the launch of every command granted it.
+#   # When run[0] is {locked:PATH} and the file is a shell script, it must have
+#   # this forward line in column 0, which allow adds above the first code if it
+#   # is missing; code placed above it runs once in the sandbox first:
+#   #   [ -n "${PSHIELD:-}" ] && exec pshield actions run NAME "$@"
+
+# ======================= this repository's settings ========================
+# Split by topic; each file holds one part of the config.
+include:
+  - network.yaml
+  - commands.yaml
+  - actions.yaml
+  - hooks.yaml

@@ -1,0 +1,123 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Adding a tool"
+description:
+  "Writing a profile for a tool pshield does not ship, testing it without root, and filling in what the first runs show
+  missing."
+---
+
+A tool without a shipped profile runs under pshield once it has one: a YAML file that lists the hosts, paths, and
+environment variables the tool may use. No code change is needed. The workflow is to write a narrow first draft, run the
+tool with debug mode on, and add only what the runs show missing.
+
+This page uses `deno` as the example. The same steps apply to any tool that is a plain binary. A tool that is a shell
+function, such as conda or nvm, also needs an install method from [Shell-integrated tools](/docs/guides/shell-tools).
+
+## 1. Write a first draft
+
+Start from what the tool's documentation states: its registries, its cache directory, and the variables it reads.
+
+```yaml
+# ~/deno.yaml: a first draft
+network:
+  allow:
+    - "tcp://deno.land:443"
+    - "tcp://jsr.io:443"
+    - "tcp://registry.npmjs.org:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.cache/deno"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - DENO_*
+```
+
+Each section starts empty, so the draft grants exactly these entries:
+
+- `network.allow` lists the hosts the tool may connect to. A TCP entry without a port allows 443 only.
+- `filesystem.rw` mounts paths read-write. `$PWD` gives the tool the project it runs in, and the cache keeps downloads
+  between runs. `filesystem.ro` mounts paths read-only.
+- `environment.allow` names the host variables passed in, as names or globs.
+
+The profile names no binary. pshield finds `deno` on the caller's `PATH` at launch and mounts that one file read-only.
+`/usr`, `/etc/ssl`, and the other site-wide mounts in `/etc/pshield/config.yaml` are present in every sandbox and need
+no entry. [Profile schema](/docs/reference/profile-schema) lists every field.
+
+## 2. Test it without installing
+
+A first argument that contains a `/` is a path to a profile, so the draft runs without root and without touching
+`/etc/pshield`. The tool name is the file name without its extension.
+
+```bash
+cd ~/projects/scratch
+pshield run ~/deno.yaml run main.ts
+```
+
+The working directory must lie under a directory that root has allowed with `sudo pshield pwd allow`, because the draft
+mounts `$PWD`. See [Quickstart](/docs/quickstart#1-allow-the-project-directory).
+
+## 3. Add what the runs show missing
+
+Run the tool's common commands with debug mode on, and follow the journal in a second terminal:
+
+```bash
+PSHIELD_DEBUG=1 pshield run ~/deno.yaml run main.ts
+journalctl --user -u pshield-service -o cat -f | grep -E '^(BLOCKED|DEBUG)'
+```
+
+Each kind of evidence maps to one field:
+
+| Evidence                                                         | Add to                                |
+| ---------------------------------------------------------------- | ------------------------------------- |
+| `BLOCKED ... detail=not_in_allowlist` with a host the tool needs | `network.allow`, with the logged port |
+| A path under "reads outside ro/rw paths" in the summary          | `filesystem.ro`                       |
+| A path under "writes outside rw paths", or an `EROFS` in a trace | `filesystem.rw`                       |
+| A variable marked `not set` that the host defines                | `environment.allow`                   |
+| A program that is `command not found` inside the tool            | `filesystem.ro`, its directory        |
+
+Add one entry at a time and run again. Every entry is a decision. A host the tool has no reason to contact stays
+blocked, and its `BLOCKED` line is a record of what the tool attempted. [Debug mode](/docs/guides/debug-mode) explains
+the summary and the trace in full, including what the trace cannot see.
+
+## 4. Install it
+
+```bash
+sudo cp ~/deno.yaml /etc/pshield/deno.yaml
+pshield aliases install
+source ~/.bashrc
+```
+
+`/etc/pshield/` holds profiles written on this machine, and no install or upgrade touches it. `pshield aliases install`
+picks the new profile up and adds `alias deno="pshield run deno"` to `~/.bashrc`. A plain binary needs no `install:`
+section, because `alias` is the default method.
+
+`pshield aliases list` confirms the result. Every log line for the tool now carries `profile=/etc/pshield/deno.yaml`.
+The profile is read at each launch, so later edits apply to the next run without a reload.
+
+## 5. Keep it narrow
+
+The draft grows only as the runs demand, and a few entries remove a whole layer of the sandbox:
+
+- Mount the narrowest path that works, never `$HOME` read-write. A home directory holds `~/.ssh` and every credential
+  file.
+- Keep `environment.allow` to named variables or narrow globs. `"*"` forwards the whole environment, cloud tokens
+  included.
+- Put what one project needs in that project's [workspace config](/docs/concepts/workspaces), not in the profile. The
+  profile applies to every project on the machine.
+- Add `subcommand_bypass` only for a subcommand that must change the calling shell. A matched invocation runs with no
+  sandbox at all.
+- `include:` unions another profile's grants into this one. It only widens, so include a profile only when this tool
+  really runs that one.
+
+## Where to go next
+
+- [Debug mode](/docs/guides/debug-mode): the summary, the trace, and their blind spots.
+- [Shell-integrated tools](/docs/guides/shell-tools): install methods for tools that are shell functions.
+- [Profile schema](/docs/reference/profile-schema): every field, with its validation rules.
+- [Workspaces](/docs/concepts/workspaces): per-project additions that leave the profile unchanged.

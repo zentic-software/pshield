@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# Prettier rewrites the SPDX header's {/* */} comment into {/_ _/}, which is a
+# JavaScript regex that MDX then tries to render.
+www/content/legal/
+
+# CLA.md's exact bytes are hashed, and that hash is recorded with every
+# signature, so reformatting it would change what the record points to.
+/CLA.md
+
+# Build output.
+www/.next/
+www/out/
+
+# Written by `next dev`, which re-adds its block as it wrote it, so reformatting it only makes a new diff.
+www/AGENTS.md

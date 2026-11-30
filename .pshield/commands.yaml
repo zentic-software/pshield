@@ -1,0 +1,136 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# Per-command rules for this repository, included from config.yaml.
+# The first matching rule wins.
+#
+# The pshield rules below replace the make profile (the npm, pip, conda, and go
+# profiles it includes) with what each target needs.
+# Every one runs without D-Bus or proxy tools. System directories (/usr with
+# Go, zig, gcc, and dpkg-deb, /lib, /bin) come from config.yaml's ro_append,
+# which make itself needs. Only build and dist may download Go modules: test,
+# lint, and fmt read the module cache, so on a fresh clone run make build
+# first. Combine targets in one invocation only as matched here (make clean
+# build, make clean dist); run others one by one.
+commands:
+  # The dev server and the static-export server both listen on 4000.
+  - match: ["make www-preview", "make www-serve"]
+    append:
+      forward_sandbox_to_host: [4000]
+
+  # go build and zig cc. The Makefile stamps the version with git.
+  - match:
+      - "make"
+      - "make all **"
+      - "make build **"
+      - "make ** build"
+      - "make clean build **"
+      - "make clean all **"
+    overwrite:
+      network:
+        allow: [proxy.golang.org, sum.golang.org]
+      filesystem:
+        rw:
+          - "$PWD"
+          - "$HOME/go/pkg/mod"
+          - "$HOME/.cache/go-build"
+          - "$HOME/.cache/zig"
+        ro: []
+      environment:
+        allow: [PATH, HOME, LANG, LC_ALL, GOROOT, GOPATH, GOPROXY]
+      dbus: {}
+      proxy_tools: []
+
+  # The build for every arch, then tar and dpkg-deb into dist/.
+  - match:
+      - "make dist **"
+      - "make package-tarball **"
+      - "make package-deb **"
+      - "make clean dist **"
+      - "make ** dist"
+    overwrite:
+      network:
+        allow: [proxy.golang.org, sum.golang.org]
+      filesystem:
+        rw:
+          - "$PWD"
+          - "$HOME/go/pkg/mod"
+          - "$HOME/.cache/go-build"
+          - "$HOME/.cache/zig"
+        ro: []
+      environment:
+        allow: [PATH, HOME, LANG, LC_ALL, GOROOT, GOPATH, GOPROXY]
+      dbus: {}
+      proxy_tools: []
+
+  # Unit tests with -race (cgo). They write only to /tmp and the build cache.
+  - match: ["make test **", "make test-verbose **"]
+    overwrite:
+      network: { allow: [] }
+      filesystem:
+        rw:
+          - "$HOME/.cache/go-build"
+        ro:
+          - "$PWD"
+          - "$HOME/go/pkg/mod"
+      environment:
+        allow: [PATH, HOME, LANG, LC_ALL, GOROOT, GOPATH]
+      dbus: {}
+      proxy_tools: []
+
+  # golangci-lint and prettier --check; neither writes the tree.
+  - match: "make lint"
+    overwrite:
+      network: { allow: [] }
+      filesystem:
+        rw:
+          - "$HOME/.cache/go-build"
+          - "$HOME/.cache/golangci-lint"
+        ro:
+          - "$PWD"
+          - "$HOME/go/pkg/mod"
+          - "$HOME/.nvm/versions/node" # prettier
+      environment:
+        allow: [PATH, HOME, LANG, LC_ALL, GOROOT, GOPATH]
+      dbus: {}
+      proxy_tools: []
+
+  # go fmt and prettier --write rewrite the tree.
+  - match: "make fmt"
+    overwrite:
+      network: { allow: [] }
+      filesystem:
+        rw:
+          - "$PWD"
+          - "$HOME/.cache/go-build"
+        ro:
+          - "$HOME/go/pkg/mod"
+          - "$HOME/.nvm/versions/node" # prettier
+      environment:
+        allow: [PATH, HOME, LANG, LC_ALL, GOROOT, GOPATH]
+      dbus: {}
+      proxy_tools: []
+
+  # git describe, rev-parse, and log.
+  - match: "make version"
+    overwrite:
+      network: { allow: [] }
+      filesystem:
+        rw: []
+        ro: ["$PWD"]
+      environment:
+        allow: [PATH, HOME, LANG, LC_ALL]
+      dbus: {}
+      proxy_tools: []
+
+  # rm -rf build/.
+  - match: ["make clean", "make clean ARCH=*"]
+    overwrite:
+      network: { allow: [] }
+      filesystem:
+        rw: ["$PWD"]
+        ro: []
+      environment:
+        allow: [PATH, HOME, LANG, LC_ALL]
+      dbus: {}
+      proxy_tools: []

@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+# The Makefile fills in the install paths.
+
+[Unit]
+Description=PShield Filtering Proxy
+Documentation=https://pshield.zenticsoftware.com/docs/
+After=default.target
+
+[Service]
+ExecStart=@BIN_DIR@/pshield-service \
+    --config-dir /etc/pshield \
+    --share-dir  @SHARE_DIR@ \
+    --socket     %t/pshield/proxy.sock
+
+# Restart on crash; brief delay avoids tight restart loops.
+Restart=always
+RestartSec=1
+
+# Harden the proxy service itself.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Filesystem confinement is delegated to the AppArmor profile
+# (/etc/apparmor.d/pshield-service) instead of ProtectSystem=/ProtectHome=/
+# PrivateTmp=. On a --user service those directives are implemented via an
+# unprivileged *user namespace*; on hosts with
+# kernel.apparmor_restrict_unprivileged_userns=1 (Ubuntu 24.04+) that userns
+# drops the service into the restrictive default `unprivileged_userns` profile,
+# which denies its connect() to the bind-mounted port-forward socket
+# (EACCES / "disconnected path" on sandbox_to_host.sock). The profile provides
+# equivalent, stricter confinement without a userns. The leading `-` makes the
+# profile optional, so the service still starts on hosts without AppArmor.
+AppArmorProfile=-pshield-service
+
+[Install]
+WantedBy=default.target

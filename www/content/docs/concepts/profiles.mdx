@@ -1,0 +1,257 @@
+---
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: LicenseRef-Zentic-Proprietary
+title: "Profiles"
+description: "A profile is the machine-wide capability baseline for one tool, held in one self-contained YAML file."
+---
+
+A profile is one YAML file that declares one tool's capabilities: the hosts it may reach, the paths mounted into its
+sandbox, and the environment variables it receives. The profile is the baseline for that tool across the whole machine.
+A registered [workspace](/docs/concepts/workspaces) adjusts the baseline for runs started inside one project, so a
+change that concerns a single project belongs in the workspace config and leaves the profile untouched.
+
+Profiles are self-contained: a profile inherits from no base profile, and the one composition mechanism between profiles
+is an explicit [`include:`](#composing-profiles-with-include) list. Adding a sandboxed tool needs no code change: write
+the file and run `pshield aliases install`, which adds the shell alias that starts the tool through pshield.
+
+## How is a profile resolved?
+
+`pshield run <name>` searches two directories in order:
+
+1. `/etc/pshield/<name>.yaml`, a profile written or edited on this machine. No install or upgrade touches it.
+2. `/usr/share/pshield/<name>.yaml`, the profile pshield ships, called the vendor default. An upgrade replaces it. A
+   tarball or source install keeps it in `/usr/local/share/pshield/` instead.
+
+Both `.yaml` and `.yml` are accepted, and `.yaml` wins within one directory. `/etc/pshield/` is searched in full before
+`/usr/share/pshield/`, so a `.yml` override beats a `.yaml` vendor default.
+
+To change a tool's baseline for every project, copy the vendor default and edit the copy:
+
+```bash
+sudo cp /usr/share/pshield/npm.yaml /etc/pshield/npm.yaml
+sudo editor /etc/pshield/npm.yaml
+```
+
+Every log line names the file that produced the decision in its `profile=` field:
+
+```
+ALLOWED tool=npm run=a1b2c3d4 host=registry.npmjs.org:443 proto=tcp rule="tcp://*.npmjs.org:443" route=direct peer=104.16.24.34:443 profile=/etc/pshield/npm.yaml ts=2026-10-01T10:23:01Z
+```
+
+A first argument that contains a `/` is a path to a profile file rather than a name. This serves two cases: testing a
+profile before installing it, and running one step of a [workspace action](/docs/guides/actions), a script approved to
+run on the host, under a profile file approved along with it.
+
+```bash
+pshield run ./mytool.yaml --version
+```
+
+The tool name is the file name without its extension, so it cannot contain a dot.
+
+## What does a profile contain?
+
+```yaml
+network:
+  allow: # protocol, host (glob, IP, or CIDR range), and ports
+    - "tcp://*.npmjs.org:443"
+    - "tcp://10.0.0.0/8:[80,443]"
+
+filesystem:
+  rw: # read-write bind mounts
+    - "$PWD"
+    - "$HOME/.npm"
+  ro: # read-only bind mounts
+    - "/usr/lib/node_modules"
+  dev_bind: # device nodes, with major/minor preserved
+    - "/dev/dri"
+
+environment:
+  allow: # globs against variable names
+    - PATH
+    - HOME
+    - NODE_*
+  overwrite: # set unconditionally, beating any host value
+    npm_config_before: "{{ days_ago 7 }}"
+
+share: [ipc] # namespaces NOT to unshare (pid and net: workspace configs only)
+```
+
+The profile has four parts. `network.allow` lists the hosts and ports the tool may connect to. `filesystem` lists the
+host paths mounted into the sandbox, read-write, read-only, or as device nodes. `environment.allow` names the host
+variables passed in, and `environment.overwrite` sets variables to fixed values, here a date seven days back rendered by
+the `days_ago` template function. `share` lists the namespaces the sandbox shares with the host instead of getting its
+own.
+
+Every field is optional. An empty profile yields a sandbox with no network access and no environment. Its only mounts
+are the tool's own binary, the minimal `/etc/passwd` and `/etc/group` that pshield generates so that user lookups work,
+and the site-wide read-only mounts that `/etc/pshield/config.yaml` adds to every sandbox, such as `/usr` and `/etc/ssl`.
+That sandbox is useless, and it loads without error.
+
+pshield finds the tool's binary on the caller's `PATH` at launch, resolves symlinks, and mounts the resulting file
+read-only into the sandbox unless a site-wide mount already covers it. A profile therefore never hardcodes a path, and
+virtualenvs, custom prefixes, and version managers work without edits to the YAML.
+
+The tool still starts under the path it was found at, as it would from a shell, because some tools choose what to do
+from the name they were started by. `cargo` and `rustc`, for example, are often symlinks to `rustup`. When no mount
+shows that symlink, pshield recreates it in the sandbox.
+
+[Profile schema](/docs/reference/profile-schema) lists every field with its validation rules.
+
+## How are filesystem paths expanded?
+
+`filesystem` entries accept `$VAR` and `~/` expansion and `filepath.Glob` patterns:
+
+```yaml
+filesystem:
+  ro:
+    - "$HOME/.config/pip"
+    - "/opt/toolchains/*/bin"
+```
+
+A read-only path that does not exist on the host is skipped without a message. A read-write path is created with
+`MkdirAll`.
+
+### Remapping a host path
+
+An entry written as a mapping presents a host path at a different location inside the sandbox:
+
+```yaml
+filesystem:
+  ro:
+    - host: "$HOME/.config/agent-gh"
+      sandbox: "$HOME/.config/gh"
+```
+
+The GitHub CLI (`gh`) reads its login token from `$HOME/.config/gh`. The remap gives it a scoped, tool-specific token at
+the path it insists on reading, while the user's own `gh` config stays absent. Ownership and contents are unchanged, and
+only the location differs. Glob expansion applies to the scalar form only, because a remap pairs one explicit source
+with one explicit destination.
+
+### Generating a file
+
+An `ro` entry may carry `content:` in place of a host source. pshield renders the text into a private file and ro-binds
+it at the `sandbox` path, alone or combined with the host's copy of that file:
+
+```yaml
+filesystem:
+  ro:
+    - sandbox: /etc/ssh/ssh_config
+      mode: prepend # replace, prepend, or append
+      content: |
+        Host * !localhost !127.0.0.1
+            ProxyCommand {{ connect }} %h %p
+        Match all
+```
+
+The host file is never modified. pshield bundles this block as the `ssh` proxy tool, a set of generated files that
+routes ssh through pshield, which a profile enables with `proxy_tools: [ssh]`.
+[Content mounts](/docs/reference/profile-schema#content-mounts) covers the modes and template functions, and
+[SSH](/docs/concepts/default-deny#ssh) explains the block.
+
+## Composing profiles with `include:`
+
+A tool that drives other tools, such as `make` invoking `npm` and `pip` or an agent that shells out to several package
+managers, can union their capability fields in place of duplicating their allow lists:
+
+```yaml
+# /usr/share/pshield/claude.yaml
+include:
+  - npm
+  - npx
+  - pnpm
+  - yarn
+  - conda
+  - conda-lock
+  - pip
+  - pip3
+  - uv
+  - go
+  - cargo
+  - make
+  - mvn
+```
+
+The fields fall into two groups.
+
+### Unioned fields
+
+`network.allow`, `filesystem.{rw,ro,dev_bind}`, `environment.{allow,overwrite}`, `share`, `proxy_tools`, and the `dbus`
+talk, see, and call lists are unioned with duplicates removed. `network.keep_proxy_env_on_share_net`, which keeps the
+proxy variables when a workspace shares the host network, is combined with logical OR. On an `environment.overwrite` key
+conflict the including profile wins.
+
+### Fields that are not inherited
+
+Seven fields describe how one specific tool is launched, stopped, or installed, so they stay with that tool: the launch
+fields `subcommand_bypass`, `args`, and `entrypoint` described [below](#which-fields-change-what-pshield-launches), the
+shell `install` method, `stop_timeout`, and the two port-forwarding lists, `forward_sandbox_to_host` and
+`forward_host_to_sandbox`. Port forwarding shows why: a `make` profile that inherited npm's dev-server port would claim
+a host port for a server it never starts, and collide with the runs that do.
+
+### Depth
+
+`include:` has a depth of 1. An included profile's own `include:` list is ignored, which rules out cycles and keeps an
+audit to two files.
+
+<Callout kind="warning" title="`include:` only widens">
+  Including a profile grants the union of both capability sets, so a profile that includes three others reaches every
+  host all four declare. A narrower result needs the fields written out explicitly.
+</Callout>
+
+## Which fields change what pshield launches?
+
+Three fields change the program pshield runs or its arguments, and leave the sandbox's reach as it is.
+
+### `subcommand_bypass`
+
+A list of Go regular expressions matched against the joined argument string. On a match, pshield skips bubblewrap and
+execs the real binary, or the `entrypoint` if the profile sets one, with the full host environment.
+
+```yaml
+subcommand_bypass:
+  - '^activate\b'
+  - '^deactivate\b'
+```
+
+<Callout kind="security" title="A bypass runs the tool unsandboxed">
+  A matched invocation has no sandbox at all. Anchor every pattern with `^` so it matches the subcommand position: an
+  unanchored `activate` also matches `npm install activate-something`. Reserve bypasses for subcommands that must
+  mutate the calling shell and cannot work any other way.
+</Callout>
+
+### `entrypoint`
+
+Overrides the program executed inside the sandbox. `entrypoint[0]` is the executable, and the remaining elements are
+fixed arguments placed ahead of the user's. It exists to sandbox tools that are shell functions with no binary of their
+own:
+
+```yaml
+entrypoint:
+  - bash
+  - "-c"
+  - 'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm "$@"'
+  - nvm
+```
+
+### `args.forced_append`
+
+Injects arguments into matching invocations, so a supply-chain flag such as npm's `--before`, which skips packages
+published after a given date, is enforced on every install instead of depending on someone to type it.
+[The date fence](/docs/guides/npm#the-date-fence) shows the npm configuration.
+
+## How is a new tool added?
+
+1. Write a draft profile anywhere and test it by path with `pshield run ./<tool>.yaml`, which needs no root.
+2. Run the tool with `PSHIELD_DEBUG=1` and add what the trace and the `BLOCKED` lines show missing.
+3. Copy the result to `/etc/pshield/<tool>.yaml`, then run `pshield aliases install` and `source ~/.bashrc`.
+
+[Adding a tool](/docs/guides/adding-a-tool) walks through the steps with an example. A tool that is a shell function
+needs one of the methods in [Shell-integrated tools](/docs/guides/shell-tools), because an alias shadows the function
+and the tool fails without an error.
+
+## Where to go next
+
+- [Workspaces](/docs/concepts/workspaces): adjust a profile for one project from a committed, registered file.
+- [Default-deny](/docs/concepts/default-deny): which kernel primitive supplies the default for each field.
+- [Profile schema](/docs/reference/profile-schema): every field, its validation, and whether `include:` inherits it.
+- [Shell-integrated tools](/docs/guides/shell-tools): install methods for tools that are shell functions.

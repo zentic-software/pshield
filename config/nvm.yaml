@@ -1,0 +1,127 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# nvm — Node Version Manager.
+#
+# nvm is a *bash function* (sourced from $NVM_DIR/nvm.sh), not a binary, so it
+# has no executable for pshield to exec directly. The `entrypoint:` below runs
+# bash inside the sandbox, re-sources the function, and forwards the user's args
+# to it — so `pshield run nvm install 20` downloads node under sandbox policy.
+#
+# The install.function wrapper routes every network-touching subcommand through
+# pshield (install/uninstall/reinstall-packages/ls-remote/version-remote/
+# install-latest-npm) and leaves everything else to the real nvm function. This
+# is an explicit allowlist, not a denylist, on purpose: the network verbs are a
+# small, stable set, whereas the commands that must stay in the shell are both
+# the ones that mutate it (use/deactivate/unload) AND the ones that read its live
+# state (current/which/ls) — sandboxing any of those would silently misbehave.
+
+entrypoint:
+  - bash
+  - "-c"
+  # Re-establish the nvm function inside the sandbox, then run it with the user's
+  # args as positional parameters ($@). --no-use skips switching the active
+  # version (irrelevant to a one-shot install). $0 is "nvm" for nicer errors.
+  - 'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm "$@"'
+  - nvm
+
+install:
+  method: function
+  # Appended to ~/.bashrc by `pshield aliases install`. Ordering-immune: it wraps
+  # nvm immediately if the function is already defined, and otherwise on the first
+  # prompt via PROMPT_COMMAND — by which point the rest of ~/.bashrc (including a
+  # later `nvm.sh` source line, wherever it sits) has run. _pshield_wrap_nvm
+  # snapshots the real nvm under a private name and redefines nvm() to dispatch
+  # the network-touching verbs to the sandbox; it is idempotent (early-returns
+  # once wrapped), so re-sourcing ~/.bashrc is harmless.
+  function: |
+    _pshield_wrap_nvm() {
+      declare -f nvm >/dev/null 2>&1 || return 0            # no nvm yet — try later
+      declare -f _pshield_nvm_orig >/dev/null 2>&1 && return 0  # already wrapped
+      eval "_pshield_nvm_orig() {
+    $(declare -f nvm | sed '1,2d;$d')
+    }"
+      nvm() {
+        case "$1" in
+          install | uninstall | reinstall-packages | ls-remote | version-remote | install-latest-npm)
+            pshield run nvm "$@" ;;
+          *)
+            _pshield_nvm_orig "$@" ;;
+        esac
+      }
+    }
+    _pshield_wrap_nvm
+    # Run _pshield_wrap_nvm before each prompt so nvm gets wrapped even if nvm.sh
+    # is sourced later in this file. Handle both the scalar (default) and the
+    # bash 5.1+ array forms of PROMPT_COMMAND, and don't double-register.
+    if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
+      _pshield_pc_found=
+      for _pshield_pc in "${PROMPT_COMMAND[@]}"; do
+        [[ $_pshield_pc == _pshield_wrap_nvm ]] && _pshield_pc_found=1
+      done
+      [[ -n $_pshield_pc_found ]] || PROMPT_COMMAND=(_pshield_wrap_nvm "${PROMPT_COMMAND[@]}")
+      unset _pshield_pc _pshield_pc_found
+    else
+      case ";${PROMPT_COMMAND:-};" in
+        *";_pshield_wrap_nvm;"*) ;;                          # already hooked
+        *) PROMPT_COMMAND="_pshield_wrap_nvm;${PROMPT_COMMAND:-}" ;;
+      esac
+    fi
+
+network:
+  allow:
+    # Node release tarballs and SHASUMS256.txt (install / ls-remote /
+    # version-remote).
+    - "tcp://nodejs.org:443"
+    - "tcp://*.nodejs.org:443"
+    # npm registry — reinstall-packages and install-latest-npm spawn npm inside
+    # this sandbox to (re)install global packages.
+    - "tcp://*.npmjs.org:443"
+    - "tcp://*.npmjs.com:443"
+
+filesystem:
+  rw:
+    # What nvm writes: node versions, its download cache, and aliases. Assumes
+    # the default $NVM_DIR; a non-default location needs a site or workspace
+    # override. versions/ stays writable because installing node there is
+    # nvm's job, so the node binaries and global packages it installs run on
+    # the host as they would without pshield.
+    - "$HOME/.nvm/versions"
+    - "$HOME/.nvm/.cache"
+    - "$HOME/.nvm/alias"
+    # npm cache for the npm nvm spawns during reinstall-packages /
+    # install-latest-npm.
+    - "$HOME/.npm"
+    - "$HOME/.cache/ms-playwright"
+  ro:
+    # nvm itself, read-only: every new shell sources nvm.sh on the host, so a
+    # writable copy would let a package run code there. nvm's git checkout is
+    # not mounted.
+    - "$HOME/.nvm/nvm.sh"
+    - "$HOME/.nvm/nvm-exec"
+    - "$HOME/.nvm/bash_completion"
+    - "$HOME/.nvm/default-packages"
+    # Read .nvmrc when `nvm install` is run with no explicit version.
+    - "$PWD"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - NVM_* # NVM_DIR and friends
+    - NODE_* # for the npm nvm spawns
+    - NPM_CONFIG_* # ditto
+    - LANG
+    - LC_ALL
+    - TERM
+    # TLS trust overrides for corporate CA bundles (system certs come from the
+    # site-wide /etc/ssl ro_append).
+    - SSL_CERT_FILE
+    - CURL_CA_BUNDLE
+  overwrite:
+    # Blank host proxy config so it can't shadow pshield's injected HTTP_PROXY
+    # (which points at pshield-bridge) for the inner npm. Empty reads as "no
+    # proxy". Mirrors npm.yaml.
+    NPM_CONFIG_PROXY: ""
+    NPM_CONFIG_HTTPS_PROXY: ""
+    NPM_CONFIG_NOPROXY: ""

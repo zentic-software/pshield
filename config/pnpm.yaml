@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+network:
+  allow:
+    - "tcp://*.npmjs.org:443"
+    - "tcp://*.npmjs.com:443"
+    - "tcp://*.nodejs.org:443"
+    - "tcp://*.yarnpkg.com:443"
+    - "tcp://*.github.com:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    - "$HOME/.npm"
+    - "$HOME/.cache/ms-playwright"
+    # Installs (global, --user, tool) go to the project's .pshield-local,
+    # never a directory on the host PATH, and its bin/ comes first on PATH
+    # in the sandbox. A workspace config can point them elsewhere.
+    - "{project_root|$PWD}/.pshield-local"
+  ro:
+    # pnpm's store, read-only: pnpm itself and the global packages installed
+    # outside the sandbox run from it, so a writable one would let a package
+    # replace code that runs unsandboxed. The sandbox uses a store in
+    # .pshield-local instead (store_dir below).
+    - "$HOME/.local/share/pnpm/store"
+    - "$HOME/.local/share/pnpm/.tools"
+    # pnpm 11 and later, installed standalone: PNPM_HOME/bin/pnpm runs pnpm
+    # from here, and global packages installed outside the sandbox live here.
+    - "$HOME/.local/share/pnpm/global"
+    # Packages run on node (their bins, scripts, install scripts): nvm's node
+    # versions, read-only as in the npm profile. pnpm's standalone build
+    # carries a runtime for pnpm alone.
+    - "$HOME/.nvm/versions/node/*"
+    - "/usr/lib/node_modules"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - NODE_*
+    - NPM_CONFIG_*
+    - PNPM_HOME
+  overwrite:
+    # Blank out host proxy config so it can't shadow pshield's injected
+    # HTTP_PROXY (which points at pshield-bridge). pnpm reads npm's proxy
+    # config; the PNPM_CONFIG_* entries are defensive in case the allow list
+    # is ever widened to admit them. An empty value reads as "no proxy".
+    NPM_CONFIG_PROXY: ""
+    NPM_CONFIG_HTTPS_PROXY: ""
+    NPM_CONFIG_NOPROXY: ""
+    PNPM_CONFIG_HTTP_PROXY: ""
+    PNPM_CONFIG_HTTPS_PROXY: ""
+    PNPM_CONFIG_NO_PROXY: ""
+    # pnpm 12 reads these as pnpm_config_*, not npm_config_*. The store is
+    # per project, beside the project's files, so pnpm can hard-link from it;
+    # a project installed outside the sandbox is relinked on its first
+    # install here.
+    pnpm_config_store_dir: "{project_root|$PWD}/.pshield-local/share/pnpm/store"
+    pnpm_config_global_dir: "{project_root|$PWD}/.pshield-local/share/pnpm/global"
+    pnpm_config_global_bin_dir: "{project_root|$PWD}/.pshield-local/bin"
+    PATH: '{project_root|$PWD}/.pshield-local/bin:{{ env "PATH" }}'
+    NEXT_TELEMETRY_DISABLED: "1"
