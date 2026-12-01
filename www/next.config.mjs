@@ -7,7 +7,7 @@ import createMDX from '@next/mdx';
  * Next 16. The version floor is set by Mantine, not by anything here: Mantine 9
  * calls React's `useEffectEvent`, and Next vendors its own React for the App
  * Router (the copy in node_modules is bypassed). Next 15.5's vendored React is a
- * 19.2.0-canary that predates that API — see www/README.md.
+ * 19.2.0-canary that predates that API.
  *
  * Static export. `next build` writes a self-contained tree to `out/`, which
  * is served as static files.
