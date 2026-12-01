@@ -102,11 +102,12 @@ representations inaccurate in any respect.
 
 ## 10. Moral rights
 
-To the extent permitted by applicable law, You waive, in favour of Zentic and of every person Zentic authorizes to use
-Your Contributions, all moral rights You have in Your Contributions, including the right to the integrity of a
-Contribution and the right to be associated with it as its author, and You agree not to assert them against Zentic or
-any such person. Where a moral right cannot be waived, You consent to any act that would otherwise infringe it in the
-course of an exercise of the licenses granted in this Agreement.
+To the extent permitted by applicable law, You waive, in favour of Zentic, its successors and assignees, and every
+person any of them authorizes to use Your Contributions, all moral rights You have in Your Contributions, including the
+right to the integrity of a Contribution and the right to be associated with it as its author, and You agree not to
+assert them against Zentic, its successors and assignees, or any such person. Where a moral right cannot be waived, You
+consent to any act that would otherwise infringe it in the course of an exercise of the licenses granted in this
+Agreement.
 
 ## 11. Electronic signature
 
@@ -120,7 +121,17 @@ The licenses in this Agreement apply to Your Contributions in place of any licen
 because they are submitted to a repository that carries a license notice, including under the terms of service of the
 platform that hosts the repository.
 
-## 13. Governing law
+## 13. Assignment
+
+Zentic may assign or transfer this Agreement, including the copyright license in section 2, the patent license in
+section 4, and the waiver and consent in section 10, in whole or in part, without notice to or consent from You,
+including to an affiliate or to a successor in connection with a merger, acquisition, reorganization, or sale of all or
+substantially all of its assets or of the business relating to pshield. From the time of an assignment or transfer,
+references in this Agreement to Zentic include the assignee or successor, so the licenses in sections 2 and 4 extend to
+recipients of software that it distributes. This Agreement binds and benefits the parties' successors and permitted
+assigns.
+
+## 14. Governing law
 
 This Agreement is governed by the laws of the Province of Ontario and the federal laws of Canada applicable therein.
 The courts of the Province of Ontario have exclusive jurisdiction over any dispute arising out of or relating to this
