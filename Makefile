@@ -77,7 +77,9 @@ GO_BUILD    := CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -buildvcs=fal
 # so the glibc build loads on any host with that glibc or newer — independent
 # of the build host's glibc. Bump GLIBC_MIN only deliberately.
 GLIBC_MIN   ?= 2.28
-TRACE_CFLAGS := -shared -fPIC -Wall -Wextra -O2
+# -g0: zig cc emits debug info by default, and it records the build directory and zig's own install path, so every
+# checkout gave other bytes.
+TRACE_CFLAGS := -shared -fPIC -Wall -Wextra -O2 -g0
 TRACE_LIBS  := $(BUILD_DIR)/libpshield-trace.so $(BUILD_DIR)/libpshield-trace-musl.so
 check-zig    = command -v $(ZIG) >/dev/null 2>&1 || { \
 	echo "build: '$(ZIG)' not found; it builds libpshield-trace.so for every arch/libc." >&2; \
