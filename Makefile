@@ -44,18 +44,20 @@ APPARMOR_DIR ?= /etc/apparmor.d
 #   - dirty working tree  -> ...-dirty
 #   - no tags yet         -> dev-abc1234
 #   - not a git checkout  -> dev
-# DATE uses the commit date, not wall-clock time, so builds are reproducible.
-COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
-DATE        ?= $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
-# The same commit date for the packages: the tarball's file times, and dpkg-deb, which reads it from the environment.
-# Without it, building a tag again gives other bytes, and the website refuses to replace a release's published files.
+# No commit hash is stamped apart from the one in VERSION: a release is its tag, and a public rebuild of the tag from
+# the mirror, whose commits have other hashes, gives the same bytes.
+COMMIT      := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+# The commit time, not wall-clock time, so builds are reproducible: the binaries' DATE, the tarball's file times, and
+# dpkg-deb, which reads it from the environment. GitHub's release build passes the official build's value, which the
+# public tag carries (.github/workflows/release.yml).
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
 export SOURCE_DATE_EPOCH
+DATE        ?= $(if $(filter 0,$(SOURCE_DATE_EPOCH)),unknown,$(shell date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ))
 GIT_DESCRIBE := $(shell git describe --tags --dirty 2>/dev/null)
 VERSION     ?= $(if $(GIT_DESCRIBE),$(GIT_DESCRIBE),$(if $(filter-out none,$(COMMIT)),dev-$(COMMIT),dev))
 VERSION_PKG := github.com/zentic-software/pshield/internal/version
 PATHS_PKG   := github.com/zentic-software/pshield/internal/paths
-GO_LDFLAGS  := -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).Date=$(DATE) \
+GO_LDFLAGS  := -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Date=$(DATE) \
 	-X $(PATHS_PKG).BinDir=$(BIN_DIR) -X $(PATHS_PKG).ShareDir=$(SHARE_DIR)
 
 # Fills the install paths into the .in templates: the systemd unit, the
@@ -64,8 +66,9 @@ RENDER      = sed -e 's,@BIN_DIR@,$(BIN_DIR),g' -e 's,@SHARE_DIR@,$(SHARE_DIR),g
 # Pure-Go static binaries (no cgo): portable across glibc/musl hosts and
 # cross-compiled by the Go toolchain alone. -buildvcs=false: the version comes
 # from GO_LDFLAGS, and Go's own VCS stamp would be wrong or fail in some
-# checkouts (a git worktree or submodule whose .git is a file).
-GO_BUILD    := CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -buildvcs=false -ldflags '$(GO_LDFLAGS)'
+# checkouts (a git worktree or submodule whose .git is a file). -trimpath: source paths are recorded relative to
+# their module, so where the checkout lives does not change the bytes.
+GO_BUILD    := CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -buildvcs=false -trimpath -ldflags '$(GO_LDFLAGS)'
 
 # libpshield-trace.so is the only C artifact. It is LD_PRELOADed into the
 # sandboxed tool, so it must match the tool's libc: one build per libc per
@@ -337,7 +340,7 @@ disable:
 
 # version prints the build metadata that would be stamped into the binaries.
 version:
-	@echo "version=$(VERSION) commit=$(COMMIT) date=$(DATE)"
+	@echo "version=$(VERSION) date=$(DATE)"
 
 # ---------------------------------------------------------------------------
 # Release packaging
@@ -440,7 +443,8 @@ package-deb: rebuild
 	$(INSTALL) -m 755 packaging/deb/postinst $(DIST_DIR)/deb/DEBIAN/postinst
 	$(INSTALL) -m 755 packaging/deb/prerm $(DIST_DIR)/deb/DEBIAN/prerm
 	chmod -R u+rwX,go=rX $(DIST_DIR)/deb
-	dpkg-deb --root-owner-group --build $(DIST_DIR)/deb $(DIST_DIR)/$(DEB)
+	# xz named, not dpkg's default, which differs between distributions (Ubuntu's is zstd) and would change the bytes.
+	dpkg-deb --root-owner-group -Zxz --build $(DIST_DIR)/deb $(DIST_DIR)/$(DEB)
 	@rm -rf $(DIST_DIR)/deb
 endif
 

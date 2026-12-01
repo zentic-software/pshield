@@ -5,8 +5,10 @@
 #
 # The official downloads, with their checksums, are on https://pshield.zenticsoftware.com/download/ and come from
 # Zentic's own release build. This workflow is an independent build of the same tag from this repository's public
-# source. Its files are not byte-identical to the official ones: the binaries embed the commit hash, and this
-# repository's commits are mirror copies with their own hashes.
+# source, meant to give the same bytes. This repository's commits are mirror copies with their own hashes and times, so
+# the tag is annotated with the one input the commit lacks: the official build's SOURCE_DATE_EPOCH, in a
+# Source-Date-Epoch trailer. To reproduce a release yourself, build the tag with the same Go and Zig and pass it:
+#   make dist VERSION=<tag> SOURCE_DATE_EPOCH=<the tag's Source-Date-Epoch>
 #
 # Supply chain: no marketplace actions. The repository is cloned with plain git, and Go and Zig are downloaded from
 # go.dev and ziglang.org and checked against the pinned SHA-256 before use. The pins match the official build; bump
@@ -89,6 +91,19 @@ jobs:
           git clone --depth 1 --branch "$TAG" "$REPO.git" src
           echo "building $(git -C src rev-parse HEAD)"
 
+      # Without the official build's time the files cannot match the official ones, so a tag without it stops here.
+      - name: Read the build time from the tag
+        working-directory: src
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          ref="refs/tags/$TAG"
+          [ "$(git for-each-ref --format='%(objecttype)' "$ref")" = tag ] || { echo "$TAG is not an annotated tag" >&2; exit 1; }
+          epoch="$(git for-each-ref --format='%(contents:trailers:key=Source-Date-Epoch,valueonly)' "$ref" | sed '/^$/d')"
+          [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "$TAG has no Source-Date-Epoch trailer" >&2; exit 1; }
+          echo "SOURCE_DATE_EPOCH=$epoch" | tee -a "$GITHUB_ENV"
+
       - name: Unit tests (race)
         working-directory: src
         run: make test
@@ -97,6 +112,7 @@ jobs:
         working-directory: src
         env:
           TAG: ${{ github.ref_name }}
+          # SOURCE_DATE_EPOCH comes from the environment (the step above), and make takes it from there.
           # The .deb Maintainer field. The source holds no address, so make reads it from this secret.
           MAINTAINER: ${{ secrets.DEB_MAINTAINER }}
         run: |
@@ -127,7 +143,7 @@ jobs:
             body: (if $pre then
               "\($tag) is a release candidate, for testing before the release. The website offers stable releases only: https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. Check them against the SHA256SUMS attached here."
             else
-              "Official downloads and checksums for \($tag): https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. They are an independent build of the same source, not copies of the official downloads, so their checksums differ: the binaries embed the commit hash, and this repository is a mirror with its own commit hashes. Check them against the SHA256SUMS attached here."
+              "Official downloads and checksums for \($tag): https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. They are an independent build of the same source, not copies of the official downloads, and are meant to reproduce them byte for byte: compare the SHA256SUMS attached here with the official one."
             end)
           }')"
           # A re-run finds the release it created before and only uploads what is missing.

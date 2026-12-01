@@ -8,7 +8,6 @@
 // The Makefile derives the values from git:
 //
 //	-X github.com/zentic-software/pshield/internal/version.Version=$(VERSION)
-//	-X github.com/zentic-software/pshield/internal/version.Commit=$(COMMIT)
 //	-X github.com/zentic-software/pshield/internal/version.Date=$(DATE)
 //
 // A plain `go build` (no ldflags) leaves the defaults below, so a
@@ -20,15 +19,14 @@ var (
 	// Version is the release version, normally a `git describe --tags` value
 	// such as "v1.0.0" or "v1.0.0-3-gabc1234-dirty".
 	Version = "dev"
-	// Commit is the short git commit SHA the binary was built from.
-	Commit = "none"
-	// Date is the commit date (RFC3339), used instead of wall-clock build
-	// time so builds are reproducible.
+	// Date is the commit date (RFC3339, UTC), used instead of wall-clock
+	// build time so builds are reproducible.
 	Date = "unknown"
 )
 
 // String returns a single-line human-readable version summary, e.g.
-// "v1.0.0 (commit abc1234, built 2026-06-14T12:00:00Z)".
+// "v1.0.0 (built 2026-06-14T12:00:00Z)". There is no commit hash: a build
+// from a commit past a tag has it in Version, and a release is its tag.
 func String() string {
-	return Version + " (commit " + Commit + ", built " + Date + ")"
+	return Version + " (built " + Date + ")"
 }

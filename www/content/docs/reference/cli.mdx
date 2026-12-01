@@ -256,11 +256,11 @@ pshield --version
 pshield -v
 ```
 
-Prints the version, commit, and commit date stamped in at link time, then the vendor profile directory this build reads.
-A plain `go build` with no `-ldflags` reports `dev` and `/usr/local/share/pshield`.
+Prints the version and commit date stamped in at link time, then the vendor profile directory this build reads. A plain
+`go build` with no `-ldflags` reports `dev` and `/usr/local/share/pshield`.
 
 ```text
-pshield v1.0.0 (commit 1a2b3c4, built 2026-10-01T10:00:00Z)
+pshield v1.0.0 (built 2026-10-01T10:00:00Z)
 vendor profiles: /usr/share/pshield
 ```
 
