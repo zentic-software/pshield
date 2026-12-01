@@ -47,6 +47,10 @@ APPARMOR_DIR ?= /etc/apparmor.d
 # DATE uses the commit date, not wall-clock time, so builds are reproducible.
 COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE        ?= $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
+# The same commit date for the packages: the tarball's file times, and dpkg-deb, which reads it from the environment.
+# Without it, building a tag again gives other bytes, and the website refuses to replace a release's published files.
+SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
+export SOURCE_DATE_EPOCH
 GIT_DESCRIBE := $(shell git describe --tags --dirty 2>/dev/null)
 VERSION     ?= $(if $(GIT_DESCRIBE),$(GIT_DESCRIBE),$(if $(filter-out none,$(COMMIT)),dev-$(COMMIT),dev))
 VERSION_PKG := github.com/zentic-software/pshield/internal/version
@@ -394,9 +398,12 @@ package-tarball: rebuild
 	$(INSTALL) -m 644 LICENSES/Apache-2.0.txt $(DIST_DIR)/tar/pshield/LICENSE.Apache-2.0
 	$(INSTALL) -m 644 LICENSES/CC0-1.0.txt $(DIST_DIR)/tar/pshield/LICENSE.CC0-1.0
 	@echo "$(VERSION)" > $(DIST_DIR)/tar/pshield/VERSION
-	tar -C $(DIST_DIR)/tar --owner=0 --group=0 \
+	# Modes from the files, not the umask (install -d sets only the last directory's); then name order, the commit's
+	# time, and no gzip timestamp: the same commit always gives the same tarball.
+	chmod -R u+rwX,go=rX $(DIST_DIR)/tar/pshield
+	tar -C $(DIST_DIR)/tar --sort=name --mtime=@$(SOURCE_DATE_EPOCH) --owner=0 --group=0 --numeric-owner \
 		--transform 's,^pshield,pshield-$(VERSION)-linux-$(ARCH),' \
-		-czf $(DIST_DIR)/$(TARBALL) pshield
+		--use-compress-program='gzip -n' -cf $(DIST_DIR)/$(TARBALL) pshield
 	@rm -rf $(DIST_DIR)/tar
 
 # Debian and Ubuntu are glibc, so the .deb carries only the glibc trace build.
@@ -432,6 +439,7 @@ package-deb: rebuild
 	$(INSTALL) -m 755 packaging/deb/preinst $(DIST_DIR)/deb/DEBIAN/preinst
 	$(INSTALL) -m 755 packaging/deb/postinst $(DIST_DIR)/deb/DEBIAN/postinst
 	$(INSTALL) -m 755 packaging/deb/prerm $(DIST_DIR)/deb/DEBIAN/prerm
+	chmod -R u+rwX,go=rX $(DIST_DIR)/deb
 	dpkg-deb --root-owner-group --build $(DIST_DIR)/deb $(DIST_DIR)/$(DEB)
 	@rm -rf $(DIST_DIR)/deb
 endif
