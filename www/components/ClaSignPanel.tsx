@@ -13,7 +13,7 @@ import type { SealedContact } from '@/lib/contact-types';
 import { COUNTRIES } from '@/lib/countries';
 
 /**
- * Talks to the CLA signing service, which shares this site's origin under /cla/api/. Sign-in is GitHub's own login, from which the service reads the verified
+ * Talks to the CLA signing service, which shares this site's origin under /cla/api/. Sign-in is GitHub's own login (an OAuth App with no scopes), from which the service reads the verified
  * account before revoking the token, so the form only asks for what GitHub cannot supply: legal name, email, and country.
  */
 
@@ -178,9 +178,9 @@ export function ClaSignPanel({ version, contact }: { version: string; contact: S
         {session.state === 'signed-out' && (
           <Stack gap="sm">
             <Text size="sm">
-              Sign in with GitHub so the signature is linked to the account you contribute from. The same GitHub App runs
-              the CLA check on pull requests, so GitHub says it can act on your behalf. The signing service uses your
-              sign-in only to read your GitHub account ID and username, and then revokes it.
+              Sign in with GitHub so the signature is linked to the account you contribute from. The sign-in asks GitHub
+              for no permissions beyond your public profile. The signing service reads your account ID and username,
+              and then revokes its access.
             </Text>
             <Group>
               <Button component="a" href={loginHref} leftSection={<IconBrandGithub size={18} />}>
