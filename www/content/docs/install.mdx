@@ -104,6 +104,25 @@ A fresh install seeds `/etc/pshield/config.yaml` only if it is absent, so an upg
 configuration. The `.deb` marks the AppArmor profile as a configuration file, so an upgrade asks before replacing a copy
 edited on the machine. Put local AppArmor rules in `/etc/apparmor.d/local/pshield-service`, which the profile includes.
 
+### The latest release, for scripts and CI
+
+A script or CI job that always installs the current release can read its version from the site instead of setting it by
+hand. `releases/latest.txt` holds the version tag of the current release, such as `v1.0.2`, and `releases/latest.json`
+holds what the download page shows: each file with its URL and SHA-256, and the signing key. Set `VERSION` from the tag,
+then run the download and both checks above unchanged:
+
+```bash
+VERSION="$(wget -qO- https://pshield.zenticsoftware.com/releases/latest.txt)"
+VERSION="${VERSION#v}" # the tag starts with v, VERSION does not
+```
+
+<Callout kind="note" title="What latest promises">
+  The checks still prove that each file is the one Zentic's release build produced. They do not prove that it is the
+  newest release, because the version file itself is not signed. It changes within a few minutes of a release, and it
+  can also move back to an earlier release when a release is withdrawn. A build that must give the same result every
+  time should set `VERSION` to a fixed version instead.
+</Callout>
+
 ## Build from source
 
 ```bash
