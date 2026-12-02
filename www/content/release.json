@@ -4,6 +4,7 @@
   "released": "2026-10-01",
   "baseUrl": "https://pshield.zenticsoftware.com/releases/v1.0.0",
   "signingKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "apt": true,
   "assets": [
     {
       "kind": "deb",

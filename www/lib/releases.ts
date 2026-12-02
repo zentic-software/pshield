@@ -23,6 +23,8 @@ export interface Release {
    * is an SSH signature over SHA256SUMS by this key, under the principal SIGNER and the namespace `file`.
    */
   signingKey: string;
+  /** The release has an apt index, so the apt repository at the site root lists it (false for a release made before). */
+  apt: boolean;
   /** Version with the leading `v` stripped — the form dpkg and the .deb filename use. */
   pkgVersion: string;
 }
@@ -39,6 +41,7 @@ export function getRelease(): Release {
     released: string;
     baseUrl: string;
     signingKey?: string;
+    apt?: boolean;
     assets: { kind: string; name: string; arch: string; sha256: string }[];
   };
 
@@ -47,6 +50,7 @@ export function getRelease(): Release {
     released: raw.released,
     baseUrl: raw.baseUrl,
     signingKey: (raw.signingKey ?? '').trim(),
+    apt: raw.apt === true,
     pkgVersion: raw.version.replace(/^v/, ''),
     assets: raw.assets.map((a) => ({
       kind: a.kind as AssetKind,
@@ -67,6 +71,9 @@ export const SIGNER = 'pshield-release';
 
 /** The repository's copy of the signing key, so a reader can check it against a second source. */
 export const SIGNERS_FILE = 'packaging/release-signers';
+
+/** The apt repository's signing key (OpenPGP, armored), also in the source repository, apart from the downloads. */
+export const APT_KEY_FILE = 'packaging/pshield-archive-keyring.asc';
 
 /** The committed placeholder's key: ssh-ed25519 with 32 zero bytes, which no real key is. */
 const PLACEHOLDER_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';

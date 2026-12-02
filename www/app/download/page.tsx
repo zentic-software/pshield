@@ -7,9 +7,17 @@ import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, SimpleGrid, Stack
 import { IconAlertTriangle, IconDownload, IconFileZip, IconPackage } from '@tabler/icons-react';
 
 import { CommandBlock } from '@/components/CommandBlock';
-import { SIGNER, SIGNERS_FILE, findAsset, getRelease, hasPlaceholderChecksums, isSigned } from '@/lib/releases';
+import {
+  APT_KEY_FILE,
+  SIGNER,
+  SIGNERS_FILE,
+  findAsset,
+  getRelease,
+  hasPlaceholderChecksums,
+  isSigned,
+} from '@/lib/releases';
 import { pageMetadata } from '@/lib/seo';
-import { RELEASES_URL, REPO_URL } from '@/lib/site';
+import { RELEASES_URL, REPO_URL, SITE_URL } from '@/lib/site';
 
 export const metadata: Metadata = pageMetadata({
   title: 'Download',
@@ -28,6 +36,8 @@ export default function DownloadPage() {
   const debName = deb?.name ?? 'pshield.deb';
   const tarballName = tarball?.name ?? 'pshield-linux-amd64.tar.gz';
   const checksumsName = checksums?.name ?? 'SHA256SUMS';
+  // The raw file on the source repository's main branch, as the installation guide fetches it.
+  const aptKeyUrl = `${REPO_URL.replace('https://github.com/', 'https://raw.githubusercontent.com/')}/main/${APT_KEY_FILE}`;
   const signed = isSigned(release);
   const signersUrl = `${REPO_URL}/blob/main/${SIGNERS_FILE}`;
   const packages = release.assets.filter((a) => a.kind !== 'checksums' && a.kind !== 'signature');
@@ -216,12 +226,46 @@ export default function DownloadPage() {
             commands above made.
           </Text>
 
-          <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
+          {/* With an apt index, Debian and Ubuntu get the repository, full width: its setup is the longest block. */}
+          <SimpleGrid cols={{ base: 1, md: release.apt ? 1 : 2 }} spacing="lg">
             <Stack gap="sm">
               <Text fw={600} size="sm">
                 Debian or Ubuntu
               </Text>
-              <CommandBlock command={`sudo apt install ./${deb?.name ?? 'pshield_*_amd64.deb'}`} />
+              {release.apt ? (
+                <>
+                  <Text size="sm" c="dimmed" maw={760}>
+                    Add the apt repository once, and apt installs pshield and keeps it up to date with the rest of the
+                    system. apt checks every package against the repository&apos;s signing key, which comes from the
+                    source repository.
+                  </Text>
+                  <CommandBlock
+                    label="add the apt repository, then install"
+                    command={[
+                      'sudo install -d -m 0755 /etc/apt/keyrings',
+                      `wget -qO- ${aptKeyUrl} |`,
+                      '  sudo tee /etc/apt/keyrings/pshield.asc >/dev/null',
+                      '',
+                      "sudo tee /etc/apt/sources.list.d/pshield.sources >/dev/null <<'END'",
+                      'Types: deb',
+                      `URIs: ${SITE_URL}/`,
+                      'Suites: stable',
+                      'Components: main',
+                      'Signed-By: /etc/apt/keyrings/pshield.asc',
+                      'END',
+                      '',
+                      'sudo apt update',
+                      'sudo apt install pshield',
+                    ].join('\n')}
+                  />
+                  <Text size="sm" c="dimmed" maw={760}>
+                    After that, <Code>sudo apt upgrade</Code> installs each new release. To install the file you
+                    downloaded and checked above instead: <Code>sudo apt install ./{debName}</Code>
+                  </Text>
+                </>
+              ) : (
+                <CommandBlock command={`sudo apt install ./${debName}`} />
+              )}
             </Stack>
 
             <Stack gap="sm">
@@ -236,14 +280,6 @@ export default function DownloadPage() {
               />
             </Stack>
           </SimpleGrid>
-
-          <Text c="dimmed" size="sm" maw={760}>
-            On Debian or Ubuntu, the{' '}
-            <Anchor component={Link} href="/docs/install#the-apt-repository" inherit>
-              apt repository
-            </Anchor>{' '}
-            installs pshield and keeps it up to date with the rest of the system.
-          </Text>
         </Stack>
 
         {/* ---------------------------------------------------------------- */}
