@@ -77,3 +77,6 @@ Do not report a vulnerability in a public issue or pull request. Report it priva
 - `make test` passes. Unit tests run with `-race`.
 - `make test-integration` passes if the change touches the launcher, sandbox, proxy, port forwarding, or D-Bus paths.
 - `make lint` and `make fmt` are clean.
+
+CI runs `make lint` and then `make build` for every architecture on each pull request (`.github/workflows/ci.yml`, which
+names the golangci-lint and prettier versions it uses).
