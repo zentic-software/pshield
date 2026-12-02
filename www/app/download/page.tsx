@@ -25,6 +25,9 @@ export default function DownloadPage() {
   const tarball = findAsset(release, 'tarball');
   const checksums = findAsset(release, 'checksums');
   const signature = findAsset(release, 'signature');
+  const debName = deb?.name ?? 'pshield.deb';
+  const tarballName = tarball?.name ?? 'pshield-linux-amd64.tar.gz';
+  const checksumsName = checksums?.name ?? 'SHA256SUMS';
   const signed = isSigned(release);
   const signersUrl = `${REPO_URL}/blob/main/${SIGNERS_FILE}`;
   const packages = release.assets.filter((a) => a.kind !== 'checksums' && a.kind !== 'signature');
@@ -182,24 +185,36 @@ export default function DownloadPage() {
           <CommandBlock
             label="download and verify"
             command={[
+              '# a new, empty directory that only you can read, so no earlier download is checked by mistake',
+              'cd "$(mktemp -d)"',
               `BASE="${release.baseUrl}"`,
               '',
-              `wget "$BASE/${deb?.name ?? 'pshield.deb'}"`,
-              `wget "$BASE/${checksums?.name ?? 'SHA256SUMS'}"`,
+              `wget -O ${debName} "$BASE/${debName}"`,
+              `# for any other Linux, the tarball instead: wget -O ${tarballName} "$BASE/${tarballName}"`,
+              `wget -O ${checksumsName} "$BASE/${checksumsName}"`,
               ...(signed && signature
                 ? [
-                    `wget "$BASE/${signature.name}"`,
+                    `wget -O ${signature.name} "$BASE/${signature.name}"`,
                     '',
                     `# the release signing key, also in ${SIGNERS_FILE} in the source repository`,
                     `echo '${SIGNER} ${release.signingKey}' > pshield-signers`,
-                    `ssh-keygen -Y verify -f pshield-signers -I ${SIGNER} -n file -s ${signature.name} < SHA256SUMS`,
+                    '',
+                    '# --ignore-missing checks only the files you downloaded',
+                    `ssh-keygen -Y verify -f pshield-signers -I ${SIGNER} -n file -s ${signature.name} < ${checksumsName} &&`,
+                    `  sha256sum --ignore-missing -c ${checksumsName}`,
                   ]
-                : []),
-              '',
-              '# --ignore-missing checks only the files you actually downloaded',
-              'sha256sum --ignore-missing -c SHA256SUMS',
+                : [
+                    '',
+                    '# --ignore-missing checks only the files you downloaded',
+                    `sha256sum --ignore-missing -c ${checksumsName}`,
+                  ]),
             ].join('\n')}
           />
+
+          <Text c="dimmed" size="sm" maw={760}>
+            If a check fails, do not install the file. Otherwise install it from the same terminal, in the directory the
+            commands above made.
+          </Text>
 
           <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
             <Stack gap="sm">

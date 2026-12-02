@@ -40,22 +40,27 @@ files. The tarball also runs on musl hosts such as Alpine, because it ships the 
 into a tool to record what it opens, built for both glibc and musl, and `install.sh` picks the matching one. The
 examples use amd64.
 
-The [download page](/download/) shows the current version, with its files and checksums. Set that version once, then
-download the package and check it:
+The [download page](/download/) shows the current version, with its files and checksums. Set that version and the file
+you want once, then download the file and check it. The commands work in a new, empty directory that only you can read,
+and `wget -O` gives each download its exact name. Otherwise a file left from an earlier download, such as an older
+`SHA256SUMS`, could be checked in place of this one, because `wget` saves a second copy as `SHA256SUMS.1` instead of
+replacing it. Behind a proxy, set the lowercase `https_proxy`, because `wget` ignores `HTTPS_PROXY`.
 
 ```bash
 VERSION="x.y.z" # the current version, from the download page
+FILE="pshield_${VERSION}_amd64.deb" # or the tarball: FILE="pshield-v${VERSION}-linux-amd64.tar.gz"
 BASE="https://pshield.zenticsoftware.com/releases/v$VERSION"
 
-wget "$BASE/pshield_${VERSION}_amd64.deb"
-wget "$BASE/SHA256SUMS"
-wget "$BASE/SHA256SUMS.sig"
+cd "$(mktemp -d)" # a new, empty directory that only you can read
+wget -O "$FILE" "$BASE/$FILE"
+wget -O SHA256SUMS "$BASE/SHA256SUMS"
+wget -O SHA256SUMS.sig "$BASE/SHA256SUMS.sig"
 
 # The release signing key, from the source repository rather than the download server
 wget -O pshield-signers https://raw.githubusercontent.com/zentic-software/pshield/main/packaging/release-signers
 
-ssh-keygen -Y verify -f pshield-signers -I pshield-release -n file -s SHA256SUMS.sig < SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS
+ssh-keygen -Y verify -f pshield-signers -I pshield-release -n file -s SHA256SUMS.sig < SHA256SUMS &&
+  sha256sum --ignore-missing -c SHA256SUMS
 ```
 
 <Callout kind="security" title="What the two checks prove">
@@ -68,15 +73,15 @@ sha256sum --ignore-missing -c SHA256SUMS
   `SHA256SUMS.sig`, and for those the checksum proves only that the file arrived intact.
 </Callout>
 
-Then install one of the two:
+If either check fails, stop and do not install the file. Otherwise install it from the same terminal:
 
 ```bash
 # Debian or Ubuntu: pulls in bubblewrap and xdg-dbus-proxy
-sudo apt install "./pshield_${VERSION}_amd64.deb"
+sudo apt install "./$FILE"
 
 # Any other Linux: install bubblewrap yourself first
-tar xzf "pshield-v$VERSION-linux-amd64.tar.gz"
-sudo "./pshield-v$VERSION-linux-amd64/install.sh"
+tar xzf "$FILE"
+sudo "./${FILE%.tar.gz}/install.sh"
 ```
 
 The `.deb` installs under `/usr`, as a Debian package must. The tarball and a build from source install under
