@@ -1,30 +1,43 @@
 # SPDX-FileCopyrightText: 2026 Zentic Software Inc.
 # SPDX-License-Identifier: MPL-2.0
 
-# Checks every pull request: `make lint` first, then `make build` for every release arch. Zentic's CI runs the same
-# checks again before a pull request is merged, so this is early feedback for the author and the reviewer.
+# Checks every pull request, and every push to main. `lint` (make lint) runs first; when it passes:
+#   build        make build for every release arch, then the unit tests (make test, with -race)
+#   website      the site's type check and static build (www/), with the packages its lockfile pins
+#   integration  make test-integration, after build: the full chain through real bubblewrap
+# Zentic's CI runs the same checks, except the integration tests, before a pull request is merged, so on a pull request
+# this is early feedback for the author and the reviewer. On main it is the one place the integration tests run.
 #
 # The pull request's code runs here, so the job holds no secret and only a read-only token: the clone passes it to git
 # in that step's environment only (not argv, not .git/config).
 #
-# Supply chain as in release.yml: no marketplace actions, and Go, Zig, golangci-lint and prettier are downloaded
+# Supply chain as in release.yml: no marketplace actions, and Go, Zig, Node, golangci-lint and prettier are downloaded
 # directly and checked against the pinned SHA-256s. The pins match Zentic's own CI, so bump each VERSION/SHA256 pair in
-# both places together. Node comes with the runner image.
+# both places together.
 
 name: ci
 
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels its older run. Runs on main are never cancelled: each commit gets its result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GO_VERSION: "1.26.4"
   GO_SHA256: "1153d3d50e0ac764b447adfe05c2bcf08e889d42a02e0fe0259bd47f6733ad7f"
   ZIG_VERSION: "0.17.0"
   ZIG_SHA256: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
+  NODE_VERSION: "v24.22.0"
+  NODE_SHA256: "cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008"
   GOLANGCI_LINT_VERSION: "2.12.2"
   GOLANGCI_LINT_SHA256: "8df580d2670fed8fa984aac0507099af8df275e665215f5c7a2ae3943893a553"
   PRETTIER_VERSION: "3.9.5"
@@ -33,6 +46,7 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Clone the commit
         env:
@@ -59,6 +73,16 @@ jobs:
           mkdir -p "${HOME}/.local"
           tar -C "${HOME}/.local" -xzf "${TARBALL}"
           echo "${HOME}/.local/go/bin" >> "$GITHUB_PATH"
+
+      - name: Install Node (pinned, checksum-verified)
+        run: |
+          set -eux
+          TARBALL="node-${NODE_VERSION}-linux-x64.tar.xz"
+          curl -fsSLO "https://nodejs.org/dist/${NODE_VERSION}/${TARBALL}"
+          echo "${NODE_SHA256}  ${TARBALL}" | sha256sum -c -
+          mkdir -p "${HOME}/.local/node"
+          tar -C "${HOME}/.local/node" --strip-components=1 -xJf "${TARBALL}"
+          echo "${HOME}/.local/node/bin" >> "$GITHUB_PATH"
 
       - name: Install golangci-lint and prettier (pinned, checksum-verified)
         run: |
@@ -88,6 +112,7 @@ jobs:
   build:
     needs: lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Clone the commit
         env:
@@ -104,6 +129,13 @@ jobs:
           git -C src fetch -q --depth 1 "${REPO}.git" "$SHA"
           git -C src checkout -q FETCH_HEAD
           echo "building $(git -C src rev-parse HEAD)"
+
+      # bubblewrap only so the sandbox unit test runs instead of skipping.
+      - name: Install OS packages
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
 
       - name: Install Go (pinned, checksum-verified)
         run: |
@@ -134,3 +166,94 @@ jobs:
             make build ARCH="$arch"
           done
           ls -l build/*
+
+      - name: Unit tests (race)
+        working-directory: src
+        run: make test
+
+  website:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Clone the commit
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${SERVER}/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git init -q src
+          git -C src fetch -q --depth 1 "${REPO}.git" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          echo "checking $(git -C src rev-parse HEAD)"
+
+      - name: Install Node (pinned, checksum-verified)
+        run: |
+          set -eux
+          TARBALL="node-${NODE_VERSION}-linux-x64.tar.xz"
+          curl -fsSLO "https://nodejs.org/dist/${NODE_VERSION}/${TARBALL}"
+          echo "${NODE_SHA256}  ${TARBALL}" | sha256sum -c -
+          mkdir -p "${HOME}/.local/node"
+          tar -C "${HOME}/.local/node" --strip-components=1 -xJf "${TARBALL}"
+          echo "${HOME}/.local/node/bin" >> "$GITHUB_PATH"
+
+      # The lockfile's exact packages, with their install scripts off. This only checks that the site type-checks and
+      # builds: the published site is built by Zentic's own release process.
+      - name: Type-check and build the site
+        working-directory: src/www
+        run: |
+          set -eux
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run build
+
+  integration:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Clone the commit
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${SERVER}/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git init -q src
+          git -C src fetch -q --depth 1 "${REPO}.git" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          echo "testing $(git -C src rev-parse HEAD)"
+
+      # The suite's prerequisites (tests/integration): bwrap, xdg-dbus-proxy, dbus-daemon and dbus-send; cc and ssh come
+      # with the runner. Ubuntu 24.04 lets AppArmor deny unprivileged user namespaces to programs without a profile,
+      # and bwrap (not setuid) needs them, so this VM, which runs nothing else, allows them as most distributions do.
+      - name: Install the integration prerequisites
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap xdg-dbus-proxy dbus
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+
+      - name: Install Go (pinned, checksum-verified)
+        run: |
+          set -eux
+          TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
+          curl -fsSLO "https://go.dev/dl/${TARBALL}"
+          echo "${GO_SHA256}  ${TARBALL}" | sha256sum -c -
+          mkdir -p "${HOME}/.local"
+          tar -C "${HOME}/.local" -xzf "${TARBALL}"
+          echo "${HOME}/.local/go/bin" >> "$GITHUB_PATH"
+
+      - name: Integration tests
+        working-directory: src
+        run: make test-integration
