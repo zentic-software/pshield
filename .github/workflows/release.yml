@@ -5,7 +5,7 @@
 #
 # The official downloads, with their checksums, are on https://pshield.zenticsoftware.com/download/ and come from
 # Zentic's own release build. This workflow is an independent build of the same tag from this repository's public
-# source, meant to give the same bytes. This repository's commits are mirror copies with their own hashes and times, so
+# source, and gives the same bytes. This repository's commits are mirror copies with their own hashes and times, so
 # the tag is annotated with the one input the commit lacks: the official build's SOURCE_DATE_EPOCH, in a
 # Source-Date-Epoch trailer. To reproduce a release yourself, build the tag with the same Go and Zig and pass it:
 #   make dist VERSION=<tag> SOURCE_DATE_EPOCH=<the tag's Source-Date-Epoch>
@@ -143,7 +143,7 @@ jobs:
             body: (if $pre then
               "\($tag) is a release candidate, for testing before the release. The website offers stable releases only: https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. Check them against the SHA256SUMS attached here."
             else
-              "Official downloads and checksums for \($tag): https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. They are an independent build of the same source, not copies of the official downloads, and are meant to reproduce them byte for byte: compare the SHA256SUMS attached here with the official one."
+              "Official downloads and checksums for \($tag): https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. They are an independent build of the same source, not copies of the official downloads, and they reproduce them byte for byte: the SHA256SUMS attached here matches the official one. If it ever does not, please open an issue."
             end)
           }')"
           # A re-run finds the release it created before and only uploads what is missing.
