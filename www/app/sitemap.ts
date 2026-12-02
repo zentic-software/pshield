@@ -3,22 +3,22 @@
 
 import type { MetadataRoute } from 'next';
 
-import { allPages } from '@/lib/docs';
 import { absoluteUrl } from '@/lib/seo';
+import { sitemapPages } from '@/lib/sitemap';
 
 export const dynamic = 'force-static';
 
-/** Routes outside the docs. A new top-level page goes here too. */
-const PAGES = ['/', '/download/', '/cla/', '/cla/privacy/', '/contact/'];
-
 /**
- * Every indexable route, by the same URL as its canonical link (trailing slash included). The docs come from the
- * registry in lib/docs.ts, so a new docs page is listed without a change here.
+ * Every indexable route, by the same URL as its canonical link (trailing slash included). The list and the dates
+ * come from lib/sitemap.ts.
  *
- * No `lastModified`: the build is reproducible, and a build date would change this file on every run. Crawlers ignore
- * `changeFrequency` and `priority`.
+ * `lastModified` is when the page's content last changed on main (its sources' newest commit), so the build stays
+ * reproducible and a footer or layout change does not date every page. A local build has no dates and lists none.
+ * Crawlers ignore `changeFrequency` and `priority`.
  */
 export default function sitemap(): MetadataRoute.Sitemap {
-  const docs = allPages().map((p) => `${p.url}/`);
-  return [...PAGES, ...docs].map((path) => ({ url: absoluteUrl(path) }));
+  return sitemapPages().map((page) => ({
+    url: absoluteUrl(page.path),
+    ...(page.lastModified ? { lastModified: page.lastModified } : {}),
+  }));
 }

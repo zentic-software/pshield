@@ -1,0 +1,4 @@
+{
+  "_comment": "Placeholder for local builds, read at build time by lib/sitemap.ts. The release process fills in when each site source last changed on main, from git history. Empty here, so a local build lists no dates.",
+  "files": {}
+}
