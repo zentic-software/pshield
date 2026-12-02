@@ -19,11 +19,71 @@ expects your real one.
 
 ## Quick start
 
-Download the package for your architecture from
-[pshield.zenticsoftware.com/download](https://pshield.zenticsoftware.com/download/), then:
+Install pshield one of three ways, then set it up.
+
+### Debian or Ubuntu: the apt repository
+
+apt installs pshield and upgrades it with the rest of the system. It checks every package against the repository's
+signing key, taken here from this repository.
 
 ```bash
-sudo apt install ./pshield_*_amd64.deb
+sudo install -d -m 0755 /etc/apt/keyrings
+wget -qO- https://raw.githubusercontent.com/zentic-software/pshield/main/packaging/pshield-archive-keyring.asc |
+  sudo tee /etc/apt/keyrings/pshield.asc >/dev/null
+
+sudo tee /etc/apt/sources.list.d/pshield.sources >/dev/null <<'END'
+Types: deb
+URIs: https://pshield.zenticsoftware.com/
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/pshield.asc
+END
+
+sudo apt update
+sudo apt install pshield
+```
+
+### Any Linux: a GitHub release
+
+Each [release](https://github.com/zentic-software/pshield/releases) has a `.deb` and a tarball per architecture, with
+`SHA256SUMS` and its signature, `SHA256SUMS.sig`. The files are the official downloads byte for byte. Check the
+signature against the release key in [packaging/release-signers](packaging/release-signers), then the file against the
+checksums:
+
+```bash
+VERSION="x.y.z" # the latest release, without the v
+FILE="pshield-v${VERSION}-linux-amd64.tar.gz" # or the .deb: FILE="pshield_${VERSION}_amd64.deb"
+BASE="https://github.com/zentic-software/pshield/releases/download/v$VERSION"
+
+cd "$(mktemp -d)" # a new, empty directory that only you can read
+wget -O "$FILE" "$BASE/$FILE"
+wget -O SHA256SUMS "$BASE/SHA256SUMS"
+wget -O SHA256SUMS.sig "$BASE/SHA256SUMS.sig"
+wget -O release-signers https://raw.githubusercontent.com/zentic-software/pshield/main/packaging/release-signers
+
+ssh-keygen -Y verify -f release-signers -I pshield-release -n file -s SHA256SUMS.sig < SHA256SUMS &&
+  sha256sum --ignore-missing -c SHA256SUMS
+
+tar xzf "$FILE" && sudo "./${FILE%.tar.gz}/install.sh" # the .deb instead: sudo apt install "./$FILE"
+```
+
+The tarball needs bubblewrap and xdg-dbus-proxy installed first. The `.deb` pulls them in.
+
+### From source
+
+Needs Go and [Zig](https://ziglang.org/download/) on `PATH` (Zig builds the trace library), plus bubblewrap and
+xdg-dbus-proxy:
+
+```bash
+git clone https://github.com/zentic-software/pshield.git && cd pshield
+make build
+sudo make install
+command make enable
+```
+
+### Set up and run
+
+```bash
 systemctl --user start pshield-service
 pshield aliases install && source ~/.bashrc
 sudo pshield pwd allow ~/projects
@@ -32,8 +92,8 @@ cd ~/projects/myapp && npm install
 journalctl --user -u pshield-service -f
 ```
 
-See [Installation](https://pshield.zenticsoftware.com/docs/install) for prerequisites, the tarball, and building from
-source, and the [Quickstart](https://pshield.zenticsoftware.com/docs/quickstart) for a guided first run.
+See [Installation](https://pshield.zenticsoftware.com/docs/install) for the details of each way and the other
+architectures, and the [Quickstart](https://pshield.zenticsoftware.com/docs/quickstart) for a guided first run.
 
 ## Contributing
 
