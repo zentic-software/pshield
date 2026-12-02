@@ -100,7 +100,10 @@ jobs:
           curl -fsSLO "https://registry.npmjs.org/prettier/-/${TARBALL}"
           echo "${PRETTIER_SHA256}  ${TARBALL}" | sha256sum -c -
           tar -C "${HOME}/.local/prettier" --strip-components=1 -xzf "${TARBALL}"
-          ln -sf "${HOME}/.local/prettier/bin/prettier.cjs" "${HOME}/.local/bin/prettier"
+          # npm marks a package's bin executable when it installs it; the tarball's bin/prettier.cjs is not, so run it
+          # through node.
+          printf '#!/bin/sh\nexec node "%s" "$@"\n' "${HOME}/.local/prettier/bin/prettier.cjs" > "${HOME}/.local/bin/prettier"
+          chmod 755 "${HOME}/.local/bin/prettier"
           NAME="shellcheck-v${SHELLCHECK_VERSION}"
           curl -fsSLO "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${NAME}.linux.x86_64.tar.xz"
           echo "${SHELLCHECK_SHA256}  ${NAME}.linux.x86_64.tar.xz" | sha256sum -c -
