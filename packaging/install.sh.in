@@ -19,7 +19,7 @@
 # xdg-dbus-proxy, and dbus for the D-Bus filtering features.
 set -eu
 
-SRC="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+SRC="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 BIN_DIR=@BIN_DIR@
 SHARE_DIR=@SHARE_DIR@
 UNIT_DIR=@UNIT_DIR@

@@ -11,7 +11,7 @@
 # The pull request's code runs here, so the job holds no secret and only a read-only token: the clone passes it to git
 # in that step's environment only (not argv, not .git/config).
 #
-# Supply chain as in release.yml: no marketplace actions, and Go, Zig, Node, golangci-lint and prettier are downloaded
+# Supply chain as in release.yml: no marketplace actions, and Go, Zig, Node and the linters are downloaded
 # directly and checked against the pinned SHA-256s. The pins match Zentic's own CI, so bump each VERSION/SHA256 pair in
 # both places together.
 
@@ -42,6 +42,10 @@ env:
   GOLANGCI_LINT_SHA256: "8df580d2670fed8fa984aac0507099af8df275e665215f5c7a2ae3943893a553"
   PRETTIER_VERSION: "3.9.5"
   PRETTIER_SHA256: "e9525d1e389f8ab0543fef69d3af87a999db99dcb02a73dc9aeb93e3c48aebbe"
+  SHELLCHECK_VERSION: "0.11.0"
+  SHELLCHECK_SHA256: "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
 
 jobs:
   lint:
@@ -84,7 +88,7 @@ jobs:
           tar -C "${HOME}/.local/node" --strip-components=1 -xJf "${TARBALL}"
           echo "${HOME}/.local/node/bin" >> "$GITHUB_PATH"
 
-      - name: Install golangci-lint and prettier (pinned, checksum-verified)
+      - name: Install the linters (pinned, checksum-verified)
         run: |
           set -eux
           mkdir -p "${HOME}/.local/bin" "${HOME}/.local/prettier"
@@ -97,6 +101,14 @@ jobs:
           echo "${PRETTIER_SHA256}  ${TARBALL}" | sha256sum -c -
           tar -C "${HOME}/.local/prettier" --strip-components=1 -xzf "${TARBALL}"
           ln -sf "${HOME}/.local/prettier/bin/prettier.cjs" "${HOME}/.local/bin/prettier"
+          NAME="shellcheck-v${SHELLCHECK_VERSION}"
+          curl -fsSLO "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${NAME}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  ${NAME}.linux.x86_64.tar.xz" | sha256sum -c -
+          tar -C "${HOME}/.local/bin" --strip-components=1 -xJf "${NAME}.linux.x86_64.tar.xz" "${NAME}/shellcheck"
+          NAME="actionlint_${ACTIONLINT_VERSION}_linux_amd64"
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${NAME}.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${NAME}.tar.gz" | sha256sum -c -
+          tar -C "${HOME}/.local/bin" -xzf "${NAME}.tar.gz" actionlint
           echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
 
       - name: Lint
@@ -107,6 +119,8 @@ jobs:
           golangci-lint version
           node --version
           prettier --version
+          shellcheck --version
+          actionlint -version
           make lint
 
   build:

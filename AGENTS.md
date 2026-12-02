@@ -10,7 +10,7 @@ chain is `pshield → bwrap → pshield-bridge → unix socket → pshield-servi
 make build              # three binaries + libpshield-trace{,-musl}.so into build/<arch>/ (ARCH=arm64 to cross)
 make test               # unit tests only (./cmd/... ./internal/...) with -race
 make test-integration   # full chain through real bwrap; needs bwrap, xdg-dbus-proxy, dbus-daemon, dbus-send, gcc
-make lint               # golangci-lint, prettier --check on Markdown and MDX, and the site copy rule
+make lint               # golangci-lint, prettier --check on Markdown and MDX, the site copy rule, shellcheck, actionlint
 make fmt                # gofmt + goimports, plus prettier --write on Markdown and MDX
 make dist               # .deb and tarball per arch (amd64, arm64, riscv64) into dist/
 ```

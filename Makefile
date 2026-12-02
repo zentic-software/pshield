@@ -127,6 +127,10 @@ PRETTIER := prettier
 # still skips .prettierignore entries. Without git, prettier expands the globs itself.
 MD_GLOBS  := $(or $(shell git ls-files --cached --others --exclude-standard '*.md' '*.mdx' 2>/dev/null),'**/*.md' '**/*.mdx')
 MDX_FILES := $(wildcard www/content/*/*.mdx www/content/*/*/*.mdx)
+# Shell scripts for shellcheck (errors and warnings; style notes are not enforced), and the workflows for actionlint,
+# which also shellchecks every run: block. Gitea's workflows need .gitea/actionlint.yaml for that dialect.
+SH_FILES  := $(or $(shell git ls-files --cached --others --exclude-standard '*.sh' '*.sh.in' 'packaging/deb/p*' 2>/dev/null),$(wildcard *.sh */*.sh */*/*.sh packaging/*.sh.in packaging/deb/p*))
+GITEA_WORKFLOWS := $(wildcard .gitea/workflows/*.yml)
 
 # Documentation / marketing site (www/). Next.js + @next/mdx + Mantine, built as
 # a static export that any static file host can serve.
@@ -222,6 +226,9 @@ lint:
 	golangci-lint run ./...
 	@$(PRETTIER) --check $(MD_GLOBS)
 	@node www/scripts/check-copy.mjs $(MDX_FILES)
+	shellcheck -S warning $(SH_FILES)
+	actionlint .github/workflows/*.yml
+	$(if $(GITEA_WORKFLOWS),actionlint -config-file .gitea/actionlint.yaml $(GITEA_WORKFLOWS))
 
 fmt:
 	$(GO) fmt ./...
