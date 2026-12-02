@@ -47,7 +47,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for details, and [SECURITY.md](SECURITY.m
 
 ## License
 
-[MPL-2.0](LICENSE). Vendor profiles in [config/](config/) are CC0 1.0.
+[MPL-2.0](LICENSE).
+
+Vendor profiles in [config/](config/) are CC0 1.0.
 
 The website under `www/` is proprietary to Zentic Software Inc.
 
