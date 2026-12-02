@@ -1,6 +1,12 @@
+<img src="www/public/favicon.svg" alt="pshield logo" width="72">
+
 # pshield
 
 ### Effortless sandboxing for developer tools and AI agents
+
+[![CI](https://github.com/zentic-software/pshield/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/zentic-software/pshield/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Release](https://img.shields.io/github/v/release/zentic-software/pshield?sort=semver)](https://pshield.zenticsoftware.com/download/)
+[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 
 **Documentation: [pshield.zenticsoftware.com](https://pshield.zenticsoftware.com/docs)**
 
