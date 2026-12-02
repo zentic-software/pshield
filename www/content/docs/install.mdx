@@ -41,7 +41,7 @@ into a tool to record what it opens, built for both glibc and musl, and `install
 examples use amd64.
 
 The [download page](/download/) shows the current version, with its files and checksums. Set that version once, then
-download the package and verify it:
+download the package and check it:
 
 ```bash
 VERSION="x.y.z" # the current version, from the download page
@@ -49,14 +49,23 @@ BASE="https://pshield.zenticsoftware.com/releases/v$VERSION"
 
 wget "$BASE/pshield_${VERSION}_amd64.deb"
 wget "$BASE/SHA256SUMS"
+wget "$BASE/SHA256SUMS.sig"
 
+# The release signing key, from the source repository rather than the download server
+wget -O pshield-signers https://raw.githubusercontent.com/zentic-software/pshield/main/packaging/release-signers
+
+ssh-keygen -Y verify -f pshield-signers -I pshield-release -n file -s SHA256SUMS.sig < SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
-<Callout kind="warning" title="A checksum is a transfer check">
-  `SHA256SUMS` proves the file arrived intact. It does not prove who produced it, because anyone able to serve the
-  artifact can serve a matching checksum file. Building from source, after reading the source, removes the dependency
-  on the download path.
+<Callout kind="security" title="What the two checks prove">
+  `SHA256SUMS` lists a checksum, a fingerprint of the contents, for every file of the release. `SHA256SUMS.sig` is an
+  SSH signature over that list, made by Zentic's release build with the release signing key. `ssh-keygen -Y verify`
+  checks the signature against the public key in `pshield-signers`, and `sha256sum -c` then checks each downloaded file
+  against the list. Together they prove that the file is the one Zentic's release build produced, not only that it
+  arrived intact. The key comes from the source repository, so someone who controls the download server cannot replace
+  both the files and the key. The download page shows the same key. Releases made before signing began have no
+  `SHA256SUMS.sig`, and for those the checksum proves only that the file arrived intact.
 </Callout>
 
 Then install one of the two:

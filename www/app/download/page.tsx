@@ -7,15 +7,15 @@ import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, SimpleGrid, Stack
 import { IconAlertTriangle, IconDownload, IconFileZip, IconPackage } from '@tabler/icons-react';
 
 import { CommandBlock } from '@/components/CommandBlock';
-import { findAsset, getRelease, hasPlaceholderChecksums } from '@/lib/releases';
+import { SIGNER, SIGNERS_FILE, findAsset, getRelease, hasPlaceholderChecksums, isSigned } from '@/lib/releases';
 import { pageMetadata } from '@/lib/seo';
-import { RELEASES_URL } from '@/lib/site';
+import { RELEASES_URL, REPO_URL } from '@/lib/site';
 
 export const metadata: Metadata = pageMetadata({
   title: 'Download',
   description:
     'Prebuilt pshield packages for amd64, arm64, and riscv64, a Debian package and a portable tarball, with the ' +
-    'checksums to verify them before installing.',
+    'signed checksums to verify them before installing.',
   path: '/download/',
 });
 
@@ -24,7 +24,10 @@ export default function DownloadPage() {
   const deb = findAsset(release, 'deb');
   const tarball = findAsset(release, 'tarball');
   const checksums = findAsset(release, 'checksums');
-  const packages = release.assets.filter((a) => a.kind !== 'checksums');
+  const signature = findAsset(release, 'signature');
+  const signed = isSigned(release);
+  const signersUrl = `${REPO_URL}/blob/main/${SIGNERS_FILE}`;
+  const packages = release.assets.filter((a) => a.kind !== 'checksums' && a.kind !== 'signature');
 
   return (
     <Box className="section" py={{ base: 40, sm: 64 }}>
@@ -50,9 +53,9 @@ export default function DownloadPage() {
             icon={<IconAlertTriangle size={18} />}
             title="Placeholder checksums in this build"
           >
-            This is a local build of the site. <Code>www/content/release.json</Code> carries zeroed SHA-256 values, so
-            the checksums below are placeholders. Take the real checksums from the published download page or the
-            release itself.
+            This is a local build of the site. <Code>www/content/release.json</Code> carries zeroed SHA-256 values and
+            a zeroed signing key, so the checksums and the key below are placeholders. Take the real ones from the
+            published download page or the release itself.
           </Alert>
         )}
 
@@ -134,6 +137,11 @@ export default function DownloadPage() {
                     SHA256SUMS
                   </Anchor>
                 )}
+                {signed && signature && (
+                  <Anchor href={signature.url} size="sm">
+                    {signature.name}
+                  </Anchor>
+                )}
                 <Anchor href={RELEASES_URL} size="sm">
                   Releases on GitHub
                 </Anchor>
@@ -148,10 +156,28 @@ export default function DownloadPage() {
         <Stack gap="lg">
           <Stack gap="xs">
             <Title order={2}>Verify and install</Title>
-            <Text c="dimmed" maw={760}>
-              The checksum confirms that the file arrived intact. It does not prove who built it.
-            </Text>
+            {signed ? (
+              <Text c="dimmed" maw={760}>
+                Zentic&apos;s release build signs <Code>SHA256SUMS</Code> with the key below. The signature proves who
+                produced the checksum list, and the checksums then prove that each file matches it. The same key is in
+                the source repository as{' '}
+                <Anchor href={signersUrl} inherit>
+                  <Code>{SIGNERS_FILE}</Code>
+                </Anchor>
+                , so you can check that it does not come only from this site.
+              </Text>
+            ) : (
+              <Text c="dimmed" maw={760}>
+                The checksum confirms that the file arrived intact. It does not prove who built it.
+              </Text>
+            )}
           </Stack>
+
+          {signed && (
+            <Text size="xs" c="dimmed" ff="var(--mantine-font-family-monospace)" style={{ wordBreak: 'break-all' }}>
+              {release.signingKey}
+            </Text>
+          )}
 
           <CommandBlock
             label="download and verify"
@@ -160,6 +186,15 @@ export default function DownloadPage() {
               '',
               `wget "$BASE/${deb?.name ?? 'pshield.deb'}"`,
               `wget "$BASE/${checksums?.name ?? 'SHA256SUMS'}"`,
+              ...(signed && signature
+                ? [
+                    `wget "$BASE/${signature.name}"`,
+                    '',
+                    `# the release signing key, also in ${SIGNERS_FILE} in the source repository`,
+                    `echo '${SIGNER} ${release.signingKey}' > pshield-signers`,
+                    `ssh-keygen -Y verify -f pshield-signers -I ${SIGNER} -n file -s ${signature.name} < SHA256SUMS`,
+                  ]
+                : []),
               '',
               '# --ignore-missing checks only the files you actually downloaded',
               'sha256sum --ignore-missing -c SHA256SUMS',

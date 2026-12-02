@@ -10,6 +10,11 @@
 # Source-Date-Epoch trailer. To reproduce a release yourself, build the tag with the same Go and Zig and pass it:
 #   make dist VERSION=<tag> SOURCE_DATE_EPOCH=<the tag's Source-Date-Epoch>
 #
+# The tag also carries the official release signature over SHA256SUMS (a Release-Signature trailer, base64). This
+# workflow publishes only when that signature verifies with the SHA256SUMS it built, so its files are the official ones,
+# byte for byte, and it attaches the signature as SHA256SUMS.sig. It holds no signing key: checking a signature needs
+# none. Readers check the signature against the release key in packaging/release-signers.
+#
 # Supply chain: no marketplace actions. The repository is cloned with plain git, and Go and Zig are downloaded from
 # go.dev and ziglang.org and checked against the pinned SHA-256 before use. The pins match the official build; bump
 # each VERSION/SHA256 pair together.
@@ -32,6 +37,7 @@ env:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     # Creating the release needs write. A run step cannot hand files to another job without a marketplace action (the
     # artifact store is reachable only from actions), so the build and the release share this job and its grant.
     permissions:
@@ -92,7 +98,7 @@ jobs:
           echo "building $(git -C src rev-parse HEAD)"
 
       # Without the official build's time the files cannot match the official ones, so a tag without it stops here.
-      - name: Read the build time from the tag
+      - name: Read the build time and the signature from the tag
         working-directory: src
         env:
           TAG: ${{ github.ref_name }}
@@ -103,6 +109,9 @@ jobs:
           epoch="$(git for-each-ref --format='%(contents:trailers:key=Source-Date-Epoch,valueonly)' "$ref" | sed '/^$/d')"
           [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "$TAG has no Source-Date-Epoch trailer" >&2; exit 1; }
           echo "SOURCE_DATE_EPOCH=$epoch" | tee -a "$GITHUB_ENV"
+          signature="$(git for-each-ref --format='%(contents:trailers:key=Release-Signature,valueonly)' "$ref" | sed '/^$/d')"
+          [[ "$signature" =~ ^[A-Za-z0-9+/]+=*$ ]] || { echo "$TAG has no Release-Signature trailer" >&2; exit 1; }
+          printf '%s' "$signature" | base64 -d > "${RUNNER_TEMP}/SHA256SUMS.sig"
 
       - name: Unit tests (race)
         working-directory: src
@@ -121,6 +130,18 @@ jobs:
           set -x
           make dist VERSION="$TAG"
           ls -l dist
+
+      # The official signature verifies only with the official SHA256SUMS, which lists every file's SHA-256.
+      # check-novalidate checks the signature itself; which key made it is for the reader to check (see the notes).
+      - name: Check the files against the official signature
+        working-directory: src
+        run: |
+          set -eu
+          cp "${RUNNER_TEMP}/SHA256SUMS.sig" dist/SHA256SUMS.sig
+          if ! ssh-keygen -Y check-novalidate -n file -s dist/SHA256SUMS.sig < dist/SHA256SUMS; then
+            echo "::error::this build's SHA256SUMS is not the one the official release signed: the files differ" >&2
+            exit 1
+          fi
 
       - name: Publish GitHub release
         working-directory: src
@@ -141,9 +162,9 @@ jobs:
             draft: false,
             prerelease: $pre,
             body: (if $pre then
-              "\($tag) is a release candidate, for testing before the release. The website offers stable releases only: https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. Check them against the SHA256SUMS attached here."
+              "\($tag) is a release candidate, for testing before the release. The website offers stable releases only: https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag, and are the official files of the release candidate, byte for byte: this workflow checked its SHA256SUMS against the official signature, SHA256SUMS.sig, before publishing. Check the signature with the release key in packaging/release-signers, then the files against SHA256SUMS."
             else
-              "Official downloads and checksums for \($tag): https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. They are an independent build of the same source, not copies of the official downloads, and they reproduce them byte for byte: the SHA256SUMS attached here matches the official one. If it ever does not, please open an issue."
+              "Official downloads and checksums for \($tag): https://pshield.zenticsoftware.com/download/\n\nThe files attached here were built by GitHub Actions from this tag. They are an independent build of the same source, not copies of the official downloads, and they reproduce them byte for byte: this workflow checked its SHA256SUMS against the official signature, SHA256SUMS.sig, before publishing. Check the signature with the release key in packaging/release-signers (the download page shows how), then the files against SHA256SUMS."
             end)
           }')"
           # A re-run finds the release it created before and only uploads what is missing.
@@ -154,7 +175,7 @@ jobs:
           [ -n "$id" ] && [ "$id" != null ] || { echo "no release id" >&2; exit 1; }
           have="$(curl -fsS "${auth[@]}" "${API}/releases/${id}/assets?per_page=100" | jq -r '.[].name')"
 
-          for asset in dist/*.deb dist/*.tar.gz dist/SHA256SUMS; do
+          for asset in dist/*.deb dist/*.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sig; do
             name="$(basename "$asset")"
             if printf '%s\n' "$have" | grep -qxF "$name"; then
               echo "already attached: $name"

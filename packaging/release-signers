@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+#
+# The key that signs pshield releases, in ssh-keygen's allowed signers format. Each release has a SHA256SUMS.sig: the
+# release key's signature over its SHA256SUMS, which lists the SHA-256 of every file. Check a download with this file:
+#
+#   ssh-keygen -Y verify -f release-signers -I pshield-release -n file -s SHA256SUMS.sig < SHA256SUMS
+#   sha256sum --ignore-missing -c SHA256SUMS
+#
+# This copy lives in the source repository so the key you check against does not come from the same place as the
+# downloads. A key that is replaced stays listed with valid-before="<date>", so older releases still verify.

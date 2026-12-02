@@ -1,8 +1,9 @@
 {
-  "_comment": "Placeholder for local builds, read at build time by lib/releases.ts. The release process fills in the real version, date, and checksums.",
+  "_comment": "Placeholder for local builds, read at build time by lib/releases.ts. The release process fills in the real version, date, checksums, and signing key (a zeroed key here).",
   "version": "v1.0.0",
   "released": "2026-10-01",
   "baseUrl": "https://pshield.zenticsoftware.com/releases/v1.0.0",
+  "signingKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   "assets": [
     {
       "kind": "deb",
@@ -43,6 +44,12 @@
     {
       "kind": "checksums",
       "name": "SHA256SUMS",
+      "arch": "",
+      "sha256": ""
+    },
+    {
+      "kind": "signature",
+      "name": "SHA256SUMS.sig",
       "arch": "",
       "sha256": ""
     }
