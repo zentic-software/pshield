@@ -236,6 +236,14 @@ export default function DownloadPage() {
               />
             </Stack>
           </SimpleGrid>
+
+          <Text c="dimmed" size="sm" maw={760}>
+            On Debian or Ubuntu, the{' '}
+            <Anchor component={Link} href="/docs/install#the-apt-repository" inherit>
+              apt repository
+            </Anchor>{' '}
+            installs pshield and keeps it up to date with the rest of the system.
+          </Text>
         </Stack>
 
         {/* ---------------------------------------------------------------- */}
