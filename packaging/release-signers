@@ -9,3 +9,4 @@
 #
 # This copy lives in the source repository so the key you check against does not come from the same place as the
 # downloads. A key that is replaced stays listed with valid-before="<date>", so older releases still verify.
+pshield-release namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMO1Vai9lasH7L2tu2J7lAyFkwPXQH+uN14rTWoQUxjL pshield release signing
