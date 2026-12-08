@@ -29,19 +29,28 @@ case "$1" in
     # Load the AppArmor profile that lets pshield-service run under
     # kernel.apparmor_restrict_unprivileged_userns=1 (Ubuntu 24.04+). Best-effort:
     # the unit's `AppArmorProfile=-pshield-service` tolerates a missing profile,
-    # so hosts without AppArmor still start the service.
-    if command -v apparmor_parser >/dev/null 2>&1 && [ -f /etc/apparmor.d/pshield-service ]; then
-      apparmor_parser -r -W /etc/apparmor.d/pshield-service >/dev/null 2>&1 \
-        && echo "pshield: loaded AppArmor profile /etc/apparmor.d/pshield-service" \
-        || echo "pshield: WARNING could not load AppArmor profile (continuing)"
+    # so hosts without AppArmor still start the service. dpkg never restores
+    # this conffile if it was deleted while the package was removed but not
+    # purged (`make uninstall` deletes it), so say how to get it back.
+    if command -v apparmor_parser >/dev/null 2>&1; then
+      if [ -f /etc/apparmor.d/pshield-service ]; then
+        apparmor_parser -r -W /etc/apparmor.d/pshield-service >/dev/null 2>&1 \
+          && echo "pshield: loaded AppArmor profile /etc/apparmor.d/pshield-service" \
+          || echo "pshield: WARNING could not load AppArmor profile (continuing)"
+      else
+        cat <<'EOF2'
+pshield: WARNING /etc/apparmor.d/pshield-service is missing, so pshield-service
+runs without its AppArmor profile. Restore it with:
+  sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss pshield
+EOF2
+      fi
     fi
 
     # Enable the --user service for all users (current and future). This is the
     # one piece of per-user setup that root CAN do: --global writes the enable
     # symlinks under /etc/systemd/user, so every login session starts it. It
     # cannot --now start a session that may not exist yet; that happens on the
-    # user's next login (or `systemctl --user start pshield-service` to start
-    # one immediately).
+    # user's next login, or with the restart printed below.
     if command -v systemctl >/dev/null 2>&1; then
       systemctl --global enable pshield-service.service >/dev/null 2>&1 || true
     fi
@@ -49,7 +58,9 @@ case "$1" in
     cat <<'EOF'
 
 pshield installed. The filtering service is enabled for all users and starts on
-next login (or run `systemctl --user start pshield-service` to start it now).
+next login. To run this version in your session now, replacing any copy that is
+already running (from an earlier version, or a removed /usr/local install):
+  systemctl --user daemon-reload && systemctl --user restart pshield-service
 
 Remaining setup is intentionally NOT automated (security / no-root by design):
 
@@ -63,20 +74,6 @@ Remaining setup is intentionally NOT automated (security / no-root by design):
 
 Verify the install with:  pshield version
 EOF
-
-    # On upgrade the unit file on disk changes, but each user's running
-    # `systemd --user` manager still has the old definition cached and will
-    # warn ("unit file ... changed on disk") until reloaded. root cannot reach
-    # into a live --user session to reload it, so remind upgraders to do the
-    # per-user reload-then-restart themselves. $2 is the previously-configured
-    # version — empty on a fresh install, set on upgrade.
-    if [ -n "$2" ]; then
-      cat <<'EOF'
-
-Upgrading? Refresh your running --user service so it picks up the new unit file:
-  systemctl --user daemon-reload && systemctl --user restart pshield-service
-EOF
-    fi
     ;;
 esac
 

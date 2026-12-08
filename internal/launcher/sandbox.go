@@ -254,7 +254,8 @@ func runSandbox(profile string, d Defaults, quiet bool, toolArgs []string) (rc i
 		if !bridgeSkipped {
 			if _, err := os.Stat(proxySock); os.IsNotExist(err) {
 				fmt.Fprintf(os.Stderr, "pshield: proxy socket not found at %s\n", proxySock)
-				fmt.Fprintln(os.Stderr, "  start pshield-service with: systemctl --user start pshield-service")
+				fmt.Fprintln(os.Stderr, "  start pshield-service with: systemctl --user enable --now pshield-service")
+				fmt.Fprintln(os.Stderr, "  if it does not start, see: systemctl --user status pshield-service")
 				return 1
 			}
 		}

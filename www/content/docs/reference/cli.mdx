@@ -273,7 +273,7 @@ The host process that checks every network connection from a sandbox against the
 and logs the decision. It runs as a systemd `--user` service.
 
 ```bash
-systemctl --user start pshield-service
+systemctl --user enable --now pshield-service
 systemctl --user status pshield-service
 journalctl --user -u pshield-service -f
 

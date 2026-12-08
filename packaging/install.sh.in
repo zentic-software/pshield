@@ -46,11 +46,17 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 # The .deb installs the same commands under /usr. Two installs would shadow each
-# other, so refuse to add a second one.
-if dpkg-query -W -f='${Status}' pshield 2>/dev/null | grep -q 'ok installed$'; then
-  echo "install.sh: the pshield package is installed; remove it first (sudo apt remove pshield)" >&2
-  exit 1
-fi
+# other, so refuse to add a second one. A removed but unpurged package still owns
+# the AppArmor profile, and dpkg would not restore it after --uninstall deletes
+# it, so that needs a purge too.
+case "$(dpkg-query -W -f='${Status}' pshield 2>/dev/null)" in
+  *" ok installed")
+    echo "install.sh: the pshield package is installed; remove it first (sudo apt purge pshield)" >&2
+    exit 1 ;;
+  *" ok config-files")
+    echo "install.sh: the removed pshield package still owns /etc/apparmor.d/pshield-service; purge it first (sudo apt purge pshield)" >&2
+    exit 1 ;;
+esac
 
 install -d "$BIN_DIR" "$SHARE_DIR" "$UNIT_DIR" "$CONFIG_DIR"
 
@@ -99,8 +105,9 @@ fi
 echo "pshield $(cat "$SRC"/VERSION 2>/dev/null || echo '') installed to $BIN_DIR."
 cat <<EOF
 
-The filtering service starts on next login (or 'systemctl --user start
-pshield-service' to start it in the current session now).
+The filtering service starts on next login. To run this version in your
+session now, replacing any copy that is already running:
+  systemctl --user daemon-reload && systemctl --user restart pshield-service
 
 Remaining setup is intentionally NOT automated (security / no-root by design):
   * sudo pshield pwd allow /path/to/project   # explicit per-project opt-in

@@ -241,10 +241,14 @@ clean:
 # Files go under $(PREFIX), the unit to $(UNIT_DIR).
 # Aliases are written to BASHRC as the invoking user.
 install: build
-	@if dpkg-query -W -f='$${Status}' pshield 2>/dev/null | grep -q 'ok installed$$'; then \
-		echo "make install: the pshield package is installed, and the two would shadow each other; remove it first (sudo apt remove pshield)" >&2; \
-		exit 1; \
-	fi
+	@case "$$(dpkg-query -W -f='$${Status}' pshield 2>/dev/null)" in \
+	*" ok installed") \
+		echo "make install: the pshield package is installed, and the two would shadow each other; remove it first (sudo apt purge pshield)" >&2; \
+		exit 1 ;; \
+	*" ok config-files") \
+		echo "make install: the removed pshield package still owns /etc/apparmor.d/pshield-service, and dpkg would not restore it after make uninstall deletes it; purge the package first (sudo apt purge pshield)" >&2; \
+		exit 1 ;; \
+	esac
 	$(INSTALL) -d $(BIN_DIR)
 	$(INSTALL) -m 755 $(BUILD_DIR)/pshield-bridge $(BUILD_DIR)/pshield-service $(BUILD_DIR)/pshield \
 		$(BIN_DIR)/

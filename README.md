@@ -84,7 +84,7 @@ command make enable
 ### Set up and run
 
 ```bash
-systemctl --user start pshield-service
+systemctl --user enable --now pshield-service
 pshield aliases install && source ~/.bashrc
 sudo pshield pwd allow ~/projects
 

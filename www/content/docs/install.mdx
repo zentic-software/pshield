@@ -97,8 +97,9 @@ The `.deb` installs under `/usr`, as a Debian package must. The tarball and a bu
 
 The docs show the `.deb` paths, and `pshield version` prints the vendor directory of the installed build. Each binary is
 built for its own layout, so the two kinds of install cannot be mixed on one machine: the `.deb` refuses to install over
-a `/usr/local` copy, and the tarball and `make install` refuse while the package is installed. The `.deb` and the
-tarball enable the service for every user. After `make install`, `command make enable` enables it for the current user.
+a `/usr/local` copy, and the tarball and `make install` refuse while the package is installed. To switch from one to the
+other, uninstall the first as [Uninstall](#uninstall) describes. The `.deb` and the tarball enable the service for every
+user. After `make install`, `command make enable` enables it for the current user.
 
 A fresh install seeds `/etc/pshield/config.yaml` only if it is absent, so an upgrade never overwrites the site
 configuration. The `.deb` marks the AppArmor profile as a configuration file, so an upgrade asks before replacing a copy
@@ -172,12 +173,15 @@ command make enable
 ## Start the service
 
 The package enables the user service for every account on the machine with `systemctl --global enable`, which takes
-effect at the next login. To start it in the current session:
+effect at the next login. To run the installed version in the current session now:
 
 ```bash
-systemctl --user start pshield-service
+systemctl --user daemon-reload && systemctl --user restart pshield-service
 pshield-service --health-check
 ```
+
+`daemon-reload` makes your session read the new unit file. `restart` starts the service, or replaces a copy that is
+already running from an earlier version or from a `/usr/local` install that was removed.
 
 ### AppArmor on Ubuntu 24.04 and later
 
@@ -250,12 +254,21 @@ pshield aliases list          # profiles found, and each one's install method
 
 ```bash
 pshield aliases uninstall     # removes the ~/.bashrc block and any shims
-sudo apt remove pshield       # the .deb
+sudo apt purge pshield        # the .deb
 sudo ./install.sh --uninstall # the tarball, from its unpacked directory
 sudo make uninstall           # a build from source
 ```
 
 `/etc/pshield` is left in place, because it holds local overrides and registrations, which are not package files.
+
+Purge the package rather than `apt remove` it before you install from the tarball or from source. A removed package
+still owns its AppArmor profile in `/etc/apparmor.d`. Uninstalling the other install later would delete that file, and
+apt does not put it back when the package is installed again. So the tarball and `make install` refuse until the package
+is purged. If the profile is already missing, the package says so as it installs, and this restores it:
+
+```bash
+sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss pshield
+```
 
 ## Where to go next
 
