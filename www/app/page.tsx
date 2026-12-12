@@ -516,7 +516,7 @@ export default function HomePage() {
             </div>
 
             <Card withBorder padding={28}>
-              <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing={28}>
+              <SimpleGrid cols={{ base: 1, sm: 3, lg: 5 }} spacing={28}>
                 {groups.map((group) => (
                   <Stack key={group.label} gap={10}>
                     <Text fz={13} fw={600} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.04em' }}>

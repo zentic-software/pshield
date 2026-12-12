@@ -32,7 +32,8 @@ const GROUPS: Group[] = [
   { label: 'Node', members: ['npm', 'npx', 'pnpm', 'yarn'] },
   { label: 'Python', members: ['pip', 'pip3', 'uv', 'conda', 'conda-lock'] },
   { label: 'Build and tooling', members: ['go', 'mvn', 'cargo', 'make', 'nvm'] },
-  { label: 'GUI and agents', members: ['jetbrains', 'idea', 'pycharm', 'goland', 'clion', 'rustrover', 'claude'] },
+  { label: 'IDEs', members: ['jetbrains', 'idea', 'pycharm', 'goland', 'clion', 'rustrover'] },
+  { label: 'Agents', members: ['claude', 'qwen', 'pi', 'opencode'] },
 ];
 
 export interface ToolGroup {
