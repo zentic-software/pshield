@@ -1,0 +1,116 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# Qwen Code (the qwen command). The standalone installer puts it in
+# ~/.local/lib/qwen-code, with a Node of its own, behind a wrapper in
+# ~/.local/bin. An npm global install (nvm's node) is mounted by the npm
+# profile below.
+
+include:
+  - npm
+  - npx
+  - pnpm
+  - yarn
+  - conda
+  - conda-lock
+  - pip
+  - pip3
+  - uv
+  - go
+  - cargo
+  - make
+  - mvn
+
+# ssh, scp, rsync and git over SSH go through pshield (config/proxy/ssh.yaml);
+# hosts still need entries such as "*.example.internal:22".
+proxy_tools: [ssh]
+
+network:
+  allow:
+    # Qwen account sign-in (device flow) and its API.
+    - "tcp://auth.qwen.ai:443"
+    - "tcp://api.qwen.ai:443"
+    - "tcp://chat.qwen.ai:443"
+    # Alibaba Cloud Model Studio (DashScope), each region and the coding plan.
+    # Named hosts, never *.aliyuncs.com: anyone can make a bucket under it.
+    - "tcp://dashscope.aliyuncs.com:443"
+    - "tcp://dashscope-intl.aliyuncs.com:443"
+    - "tcp://dashscope-us.aliyuncs.com:443"
+    - "tcp://*.dashscope.aliyuncs.com:443"
+    - "tcp://token-plan.cn-beijing.maas.aliyuncs.com:443"
+    - "tcp://token-plan.ap-southeast-1.maas.aliyuncs.com:443"
+    # QwenCloud and ModelScope.
+    - "tcp://maas.qwencloudapi.com:443"
+    - "tcp://token-plan.maas.qwencloudapi.com:443"
+    - "tcp://maas.qianwenaiapi.com:443"
+    - "tcp://token-plan.maas.qianwenaiapi.com:443"
+    - "tcp://api-inference.modelscope.cn:443"
+    # The model catalog, and usage statistics (privacy.usageStatisticsEnabled).
+    - "tcp://models.dev:443"
+    - "tcp://gb4w8c3ygj-default-sea.rum.aliyuncs.com:443"
+    - "tcp://githubusercontent.com:443"
+    - "tcp://*.githubusercontent.com:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    # Settings, credentials, sessions, and ~/.qwen/.env.
+    - "$HOME/.qwen"
+  ro:
+    # The standalone install, read-only so a run can never replace it.
+    - "$HOME/.local/lib/qwen-code"
+    - "$HOME/.local/bin"
+    # System settings, where an administrator deploys them.
+    - "/etc/qwen-code"
+    # Skills shared between agents.
+    - "$HOME/.agents/skills"
+    - "/usr/bin/xdg-open"
+    - "/usr/bin/gdbus"
+    - "/usr/bin/gio"
+    - "$XDG_RUNTIME_DIR/dconf"
+    # Clipboard through wl-copy and wl-paste. The socket file only, never
+    # $XDG_RUNTIME_DIR, and no DISPLAY: an X11 connection grants keylogging
+    # and screen capture over every XWayland client (see claude.yaml).
+    - "$XDG_RUNTIME_DIR/wayland-[0-9]"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - TERM
+    - TERM_PROGRAM
+    - TERM_PROGRAM_VERSION
+    - COLORTERM
+    - FORCE_COLOR
+    - NO_COLOR
+    - TMUX
+    - TMUX_PANE
+    # Qwen Code's own settings and the API keys of the providers above.
+    # OPENAI_* is its generic OpenAI-compatible provider (base URL, key, model).
+    - QWEN_*
+    - OPENAI_*
+    - DASHSCOPE_*
+    - BAILIAN_*
+    - QWENCLOUD_*
+    - MODELSCOPE_*
+    - WEB_SEARCH_*
+    - XDG_RUNTIME_DIR
+    - XDG_CURRENT_DESKTOP
+    - XDG_SESSION_TYPE
+    - DBUS_SESSION_BUS_ADDRESS
+    - WAYLAND_DISPLAY
+  overwrite:
+    # pshield is the sandbox: Qwen Code's own (Docker, Podman) has no daemon
+    # to reach here, so a host QWEN_SANDBOX or tools.sandbox must not start it.
+    QWEN_SANDBOX: "false"
+    # No update check. Its install is read-only here, so each session would
+    # download the new release, then fail to swap it in at exit. Update with
+    # the installer, outside pshield. Qwen Code never clears this variable.
+    QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: "true"
+
+dbus:
+  session:
+    talk:
+      - org.freedesktop.portal.Desktop

@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# Pi, the coding agent from pi.dev (the pi command). Its installer puts each
+# release in ~/.pi/agent/install and a launcher in ~/.pi/agent/bin, linked
+# from ~/.local/bin/pi, and runs it on the node it finds on PATH. An npm
+# global install (nvm's node) is mounted by the npm profile below.
+
+include:
+  - npm
+  - npx
+  - pnpm
+  - yarn
+  - conda
+  - conda-lock
+  - pip
+  - pip3
+  - uv
+  - go
+  - cargo
+  - make
+  - mvn
+
+# ssh, scp, rsync and git over SSH go through pshield (config/proxy/ssh.yaml);
+# hosts still need entries such as "*.example.internal:22".
+proxy_tools: [ssh]
+
+network:
+  allow:
+    # Pi's model catalog and its own provider.
+    - "tcp://pi.dev:443"
+    - "tcp://radius.pi.dev:443"
+    # Providers with a subscription login, then the main API-key ones. Any
+    # other provider needs its host in a site or workspace config.
+    - "tcp://api.anthropic.com:443"
+    - "tcp://claude.ai:443"
+    - "tcp://platform.claude.com:443"
+    - "tcp://api.openai.com:443"
+    - "tcp://auth.openai.com:443"
+    - "tcp://chatgpt.com:443"
+    - "tcp://*.githubcopilot.com:443"
+    - "tcp://generativelanguage.googleapis.com:443"
+    - "tcp://openrouter.ai:443"
+    # fd and ripgrep, when the host has neither (from GitHub's releases).
+    - "tcp://githubusercontent.com:443"
+    - "tcp://*.githubusercontent.com:443"
+
+filesystem:
+  rw:
+    - "$PWD"
+    # Settings, logins, sessions, extensions, and the fd and rg it downloads.
+    - "$HOME/.pi/agent"
+  ro:
+    # The installed release and its launcher, which ~/.local/bin/pi runs on
+    # the host. Read-only, so a run can never replace the code the next one
+    # starts with. The launcher alone: Pi downloads fd and rg beside it.
+    - "$HOME/.pi/agent/install"
+    - "$HOME/.pi/agent/bin/pi"
+    - "$HOME/.local/bin"
+    # The node its installer adds when the host has none new enough.
+    - "$HOME/.local/share/pi-node"
+    # Skills shared between agents.
+    - "$HOME/.agents/skills"
+    - "/usr/bin/xdg-open"
+    - "/usr/bin/gdbus"
+    - "/usr/bin/gio"
+    - "$XDG_RUNTIME_DIR/dconf"
+    # Clipboard through wl-copy and wl-paste. The socket file only, never
+    # $XDG_RUNTIME_DIR, and no DISPLAY: an X11 connection grants keylogging
+    # and screen capture over every XWayland client (see claude.yaml).
+    - "$XDG_RUNTIME_DIR/wayland-[0-9]"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - TERM
+    - TERM_PROGRAM
+    - TERM_PROGRAM_VERSION
+    - COLORTERM
+    - FORCE_COLOR
+    - NO_COLOR
+    - TMUX
+    - TMUX_PANE
+    - EDITOR
+    - VISUAL
+    # Pi's own settings and the API keys of the providers above.
+    - PI_*
+    - ANTHROPIC_*
+    - OPENAI_*
+    - GEMINI_*
+    - OPENROUTER_*
+    - COPILOT_GITHUB_TOKEN
+    - XDG_RUNTIME_DIR
+    - XDG_CURRENT_DESKTOP
+    - XDG_SESSION_TYPE
+    - DBUS_SESSION_BUS_ADDRESS
+    - WAYLAND_DISPLAY
+  overwrite:
+    # No update check: the install is read-only here. Update with
+    # `pi update` outside pshield.
+    PI_SKIP_VERSION_CHECK: "1"
+
+dbus:
+  session:
+    talk:
+      - org.freedesktop.portal.Desktop
