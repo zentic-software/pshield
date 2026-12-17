@@ -36,3 +36,11 @@ append:
       - "*.anaconda.org"
       - rust-lang.org
       - "*.rust-lang.org"
+      - "qwen.ai"
+      - "*.qwen.ai"
+      - "aliyuncs.com"
+      - "*.aliyuncs.com"
+      - "opencode.ai"
+      - "*.opencode.ai"
+      - "pi.dev"
+      - "*.pi.dev"
