@@ -141,7 +141,8 @@ stop_timeout: 5m
 
 # Overrides what pshield execs (default: the binary named after the profile).
 # [0] is the program, the rest are fixed args placed before the user's args.
-# For tools that are shell functions and have no binary (see config/nvm.yaml).
+# For tools that are shell functions and have no binary (see config/nvm.yaml),
+# or options a tool must get on every run (see config/codex.yaml).
 # A subcommand_bypass match execs the entrypoint too, unsandboxed.
 entrypoint:
   - bash

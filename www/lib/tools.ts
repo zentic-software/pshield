@@ -33,7 +33,7 @@ const GROUPS: Group[] = [
   { label: 'Python', members: ['pip', 'pip3', 'uv', 'conda', 'conda-lock'] },
   { label: 'Build and tooling', members: ['go', 'mvn', 'cargo', 'make', 'nvm'] },
   { label: 'IDEs', members: ['jetbrains', 'idea', 'pycharm', 'goland', 'clion', 'rustrover'] },
-  { label: 'Agents', members: ['claude', 'qwen', 'pi', 'opencode'] },
+  { label: 'Agents', members: ['claude', 'codex', 'qwen', 'pi', 'opencode'] },
 ];
 
 export interface ToolGroup {

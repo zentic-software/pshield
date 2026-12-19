@@ -375,9 +375,9 @@ The program executed inside the sandbox, in place of the binary named by the pro
 host `PATH`. The remaining elements are fixed arguments placed before the user's arguments and before any
 `forced_append`.
 
-It exists to sandbox tools that are shell functions with no binary of their own. The entrypoint binary and everything it
-invokes must exist in the sandbox, which the site-wide `ro_append` of `/usr`, `/bin`, `/lib`, and `/etc/ssl` usually
-satisfies.
+It exists to sandbox tools that are shell functions with no binary of their own. It also passes options that a tool
+needs on every run, as `codex.yaml` does with Codex's `-c` settings. The entrypoint binary and everything it invokes
+must exist in the sandbox, which the site-wide `ro_append` of `/usr`, `/bin`, `/lib`, and `/etc/ssl` usually satisfies.
 
 The override applies to the bypass path too, so a `subcommand_bypass` match execs the entrypoint, unsandboxed.
 `entrypoint[0]` must be non-empty. Not inherited by `include:`.

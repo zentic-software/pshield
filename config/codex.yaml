@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 Zentic Software Inc.
+# SPDX-License-Identifier: CC0-1.0
+
+# OpenAI Codex CLI (the codex command). Its installer puts each release in
+# ~/.codex/packages/standalone, linked from ~/.local/bin/codex. An npm global
+# install (nvm's node) is mounted by the npm profile below.
+
+include:
+  - npm
+  - npx
+  - pnpm
+  - yarn
+  - conda
+  - conda-lock
+  - pip
+  - pip3
+  - uv
+  - go
+  - cargo
+  - make
+  - mvn
+
+# ssh, scp, rsync and git over SSH go through pshield (config/proxy/ssh.yaml);
+# hosts still need entries such as "*.example.internal:22".
+proxy_tools: [ssh]
+
+# Settings every run needs, given as command-line overrides so that the
+# user's config.toml cannot undo them. Each subcommand's own -c still can.
+# - sandbox_mode: pshield is the sandbox. Codex's own is bubblewrap in a new
+#   user namespace, which cannot nest in pshield's, so under any other mode
+#   every command it runs would fail.
+# - daemon_auto_start: the TUI would leave a detached app server behind,
+#   keeping the run alive after codex exits. Its socket in ~/.codex would also
+#   let another run's codex drive this sandbox, and it updates itself. Any -c
+#   keeps the TUI off it too, which it notes as a startup warning.
+# - check_for_update_on_startup: the install is read-only here. Update with
+#   `codex update` outside pshield.
+# - The credential stores: no Secret Service in the sandbox (see the dbus
+#   section), so logins and MCP tokens stay in ~/.codex.
+entrypoint:
+  - codex
+  - -c
+  - sandbox_mode="danger-full-access"
+  - -c
+  - features.daemon_auto_start=false
+  - -c
+  - check_for_update_on_startup=false
+  - -c
+  - cli_auth_credentials_store="file"
+  - -c
+  - mcp_oauth_credentials_store="file"
+
+network:
+  allow:
+    # The API, with an API key.
+    - "tcp://api.openai.com:443"
+    # ChatGPT sign-in (the browser and device-code flows) and token refresh.
+    - "tcp://auth.openai.com:443"
+    # The model catalog (also with an API key), and the models and Cloud
+    # tasks of a ChatGPT login.
+    - "tcp://chatgpt.com:443"
+    # Usage metrics. Off with `[analytics] enabled = false` in config.toml.
+    - "tcp://ab.chatgpt.com:443"
+    # Any other provider needs its host in a site or workspace config. The
+    # curated plugins come from github.com, which npm and go already allow.
+
+filesystem:
+  rw:
+    - "$PWD"
+    # Settings, logins, sessions, logs (SQLite databases), skills, and plugins.
+    - "$HOME/.codex"
+  ro:
+    # The installed releases, read-only so a run can never replace the code
+    # that ~/.local/bin/codex starts on the host.
+    - "$HOME/.codex/packages"
+    - "$HOME/.local/bin"
+    # Managed settings and requirements, where an administrator deploys them.
+    - "/etc/codex"
+    # Skills shared between agents.
+    - "$HOME/.agents/skills"
+    - "/usr/bin/xdg-open"
+    - "/usr/bin/gdbus"
+    - "/usr/bin/gio"
+    - "$XDG_RUNTIME_DIR/dconf"
+    # The Wayland socket file only, never $XDG_RUNTIME_DIR, and no DISPLAY: an
+    # X11 connection grants keylogging and screen capture over every XWayland
+    # client (see claude.yaml). Codex's clipboard talks Wayland itself and
+    # needs a compositor with data control (not GNOME's Mutter). Without
+    # one, copying falls back to the terminal (OSC 52).
+    - "$XDG_RUNTIME_DIR/wayland-[0-9]"
+
+environment:
+  allow:
+    - PATH
+    - HOME
+    - LANG
+    - LC_ALL
+    - TERM
+    - TERM_PROGRAM
+    - TERM_PROGRAM_VERSION
+    - COLORTERM
+    - FORCE_COLOR
+    - NO_COLOR
+    - TMUX
+    - TMUX_PANE
+    - EDITOR
+    - VISUAL
+    # Codex's own settings and keys (CODEX_API_KEY logs `codex exec` in), and
+    # OPENAI_API_KEY, which the first start offers to save.
+    - CODEX_*
+    - OPENAI_*
+    - XDG_RUNTIME_DIR
+    - XDG_CURRENT_DESKTOP
+    - XDG_SESSION_TYPE
+    - DBUS_SESSION_BUS_ADDRESS
+    - WAYLAND_DISPLAY
+
+# Signing in with ChatGPT: the browser returns to 127.0.0.1:1455, where codex
+# listens in the sandbox. `codex login --device-auth` needs no port.
+forward_sandbox_to_host: [1455]
+
+dbus:
+  session:
+    talk:
+      - org.freedesktop.portal.Desktop

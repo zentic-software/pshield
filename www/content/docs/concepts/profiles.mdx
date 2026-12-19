@@ -233,6 +233,17 @@ entrypoint:
   - nvm
 ```
 
+It also gives a tool options it needs on every run in the sandbox. The shipped `codex` profile turns off Codex's own
+sandbox this way, because that sandbox cannot start inside pshield's. A setting in the user's own Codex configuration
+file cannot undo it:
+
+```yaml
+entrypoint:
+  - codex
+  - -c
+  - sandbox_mode="danger-full-access"
+```
+
 ### `args.forced_append`
 
 Injects arguments into matching invocations, so a supply-chain flag such as npm's `--before`, which skips packages
