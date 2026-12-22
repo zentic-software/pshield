@@ -47,6 +47,8 @@ import (
 // combined with the host's file at host: (default: the sandbox path); replace
 // uses the content alone and takes no host:. The launcher renders the result
 // into a private file and ro-binds it, so the host file is never modified.
+// With if_exists: true a prepend/append entry is skipped, silently, when its
+// host file does not exist.
 type Mount struct {
 	Host    string // source path on the host (pre-expansion); for content mounts, the file combined by prepend/append
 	Sandbox string // destination path inside the sandbox (pre-expansion)
@@ -55,6 +57,9 @@ type Mount struct {
 	IsContent bool
 	Content   string
 	Mode      string // ContentReplace, ContentPrepend, or ContentAppend
+	// IfExists skips a prepend/append content mount without a note when its
+	// host file is missing, where a missing one otherwise counts as empty.
+	IfExists bool
 	// File marks an rw path as a file: a missing one is created (0600) with
 	// Initial as its content, where any other missing rw path becomes a
 	// directory.
@@ -307,11 +312,11 @@ func (m *Mount) UnmarshalYAML(node *yaml.Node) error {
 		m.Sandbox = m.Host
 		return nil
 	case yaml.MappingNode:
-		const allowedKeys = "host, sandbox, file, initial, content, mode"
+		const allowedKeys = "host, sandbox, file, initial, content, mode, if_exists"
 		hasContent := false
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			switch key := node.Content[i].Value; key {
-			case "host", "sandbox", "mode", "file", "initial":
+			case "host", "sandbox", "mode", "file", "initial", "if_exists":
 			case "content":
 				hasContent = true
 			default:
@@ -319,12 +324,13 @@ func (m *Mount) UnmarshalYAML(node *yaml.Node) error {
 			}
 		}
 		var raw struct {
-			Host    string `yaml:"host"`
-			Sandbox string `yaml:"sandbox"`
-			Content string `yaml:"content"`
-			Mode    string `yaml:"mode"`
-			File    bool   `yaml:"file"`
-			Initial string `yaml:"initial"`
+			Host     string `yaml:"host"`
+			Sandbox  string `yaml:"sandbox"`
+			Content  string `yaml:"content"`
+			Mode     string `yaml:"mode"`
+			File     bool   `yaml:"file"`
+			Initial  string `yaml:"initial"`
+			IfExists bool   `yaml:"if_exists"`
 		}
 		if err := node.Decode(&raw); err != nil {
 			return err
@@ -333,10 +339,13 @@ func (m *Mount) UnmarshalYAML(node *yaml.Node) error {
 			return fmt.Errorf("filesystem mount: %q: file: and initial: do not combine with content: (a content mount is always a file)", raw.Sandbox)
 		}
 		if hasContent {
-			return m.setContent(raw.Host, raw.Sandbox, raw.Content, raw.Mode)
+			return m.setContent(raw.Host, raw.Sandbox, raw.Content, raw.Mode, raw.IfExists)
 		}
 		if raw.Mode != "" {
 			return fmt.Errorf("filesystem mount: mode is only valid together with content")
+		}
+		if raw.IfExists {
+			return fmt.Errorf("filesystem mount: if_exists is only valid together with content")
 		}
 		if raw.Host == "" {
 			return fmt.Errorf("filesystem mount: host is required in a {host, sandbox} mapping")
@@ -360,7 +369,7 @@ func (m *Mount) UnmarshalYAML(node *yaml.Node) error {
 	}
 }
 
-func (m *Mount) setContent(host, sandbox, content, mode string) error {
+func (m *Mount) setContent(host, sandbox, content, mode string, ifExists bool) error {
 	if sandbox == "" {
 		return fmt.Errorf("filesystem mount: sandbox is required with content")
 	}
@@ -371,6 +380,9 @@ func (m *Mount) setContent(host, sandbox, content, mode string) error {
 	case ContentReplace:
 		if host != "" {
 			return fmt.Errorf("filesystem mount: %q: host is not used with mode: replace", sandbox)
+		}
+		if ifExists {
+			return fmt.Errorf("filesystem mount: %q: if_exists is not used with mode: replace (it reads no host file)", sandbox)
 		}
 	case ContentPrepend, ContentAppend:
 		if host == "" {
@@ -384,7 +396,7 @@ func (m *Mount) setContent(host, sandbox, content, mode string) error {
 	if err := ValidateContentTemplate(content); err != nil {
 		return fmt.Errorf("filesystem mount: %q: %w", sandbox, err)
 	}
-	*m = Mount{Host: host, Sandbox: sandbox, IsContent: true, Content: content, Mode: mode}
+	*m = Mount{Host: host, Sandbox: sandbox, IsContent: true, Content: content, Mode: mode, IfExists: ifExists}
 	return nil
 }
 

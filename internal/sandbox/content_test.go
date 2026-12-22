@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/zentic-software/pshield/internal/policy"
@@ -15,6 +16,18 @@ import (
 var proxyParams = policy.ContentParams{Proxy: true, BridgeBinary: "/usr/local/bin/pshield-bridge", ProxyPort: "3128"}
 
 func notMounted(string) bool { return false }
+
+func noWritable(string) (string, bool) { return "", false }
+
+// writableAt reports root as the writable mount for every path under it.
+func writableAt(root string) func(string) (string, bool) {
+	return func(p string) (string, bool) {
+		if p == root || strings.HasPrefix(p, root+"/") {
+			return root, true
+		}
+		return "", false
+	}
+}
 
 func contentMount(sandbox, mode, content, host string) policy.Mount {
 	if host == "" && mode != policy.ContentReplace {
@@ -45,7 +58,7 @@ func TestRenderContentMounts_Modes(t *testing.T) {
 		contentMount("/etc/d", policy.ContentPrepend, "head\n", filepath.Join(t.TempDir(), "missing")),
 	}
 	dir := filepath.Join(t.TempDir(), "files")
-	files, notes, err := RenderContentMounts(entries, dir, proxyParams, notMounted)
+	files, notes, err := RenderContentMounts(entries, dir, proxyParams, notMounted, noWritable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +98,7 @@ func TestRenderContentMounts_SkipsWithoutProxy(t *testing.T) {
 	}
 	p := proxyParams
 	p.Proxy = false
-	files, notes, err := RenderContentMounts(entries, t.TempDir(), p, notMounted)
+	files, notes, err := RenderContentMounts(entries, t.TempDir(), p, notMounted, noWritable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +117,7 @@ func TestRenderContentMounts_SkipsUncreatableMountPoint(t *testing.T) {
 	missing := filepath.Join(parent, "nope.conf")
 	mounted := func(p string) bool { return p == parent }
 	files, notes, err := RenderContentMounts([]policy.Mount{contentMount(missing, policy.ContentReplace, "x", "")},
-		t.TempDir(), proxyParams, mounted)
+		t.TempDir(), proxyParams, mounted, noWritable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +126,7 @@ func TestRenderContentMounts_SkipsUncreatableMountPoint(t *testing.T) {
 	}
 	// Under an unmounted directory bwrap creates it on the tmpfs root.
 	files, _, _ = RenderContentMounts([]policy.Mount{contentMount(missing, policy.ContentReplace, "x", "")},
-		t.TempDir(), proxyParams, notMounted)
+		t.TempDir(), proxyParams, notMounted, noWritable)
 	if len(files) != 1 {
 		t.Errorf("files = %v, want the entry rendered", files)
 	}
@@ -122,12 +135,141 @@ func TestRenderContentMounts_SkipsUncreatableMountPoint(t *testing.T) {
 func TestRenderContentMounts_Limits(t *testing.T) {
 	big := strings.Repeat("x", MaxContentBytes+1)
 	if _, _, err := RenderContentMounts([]policy.Mount{contentMount("/etc/a", policy.ContentReplace, big, "")},
-		t.TempDir(), proxyParams, notMounted); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.TempDir(), proxyParams, notMounted, noWritable); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Errorf("err = %v, want a size error", err)
 	}
 	if _, _, err := RenderContentMounts([]policy.Mount{contentMount("relative/a", policy.ContentReplace, "x", "")},
-		t.TempDir(), proxyParams, notMounted); err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.TempDir(), proxyParams, notMounted, noWritable); err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Errorf("err = %v, want an absolute-path error", err)
+	}
+}
+
+// if_exists skips an entry whose host file is missing, without a note, and
+// renders it as usual when the file is there.
+func TestRenderContentMounts_IfExists(t *testing.T) {
+	home := t.TempDir()
+	env := filepath.Join(home, ".env")
+	m := contentMount(env, policy.ContentAppend, "HTTPS_PROXY={{ proxy_url }}\n", "")
+	m.IfExists = true
+	// The directory is mounted from the host, which alone would add a note.
+	mounted := func(p string) bool { return p == home }
+	files, notes, err := RenderContentMounts([]policy.Mount{m}, t.TempDir(), proxyParams, mounted, writableAt(home))
+	if err != nil || len(files) != 0 || len(notes) != 0 {
+		t.Fatalf("missing: files=%v notes=%v err=%v, want it skipped silently", files, notes, err)
+	}
+	// Also in a run without the proxy, whose functions would add a note.
+	noProxy := proxyParams
+	noProxy.Proxy = false
+	files, notes, err = RenderContentMounts([]policy.Mount{m}, t.TempDir(), noProxy, mounted, writableAt(home))
+	if err != nil || len(files) != 0 || len(notes) != 0 {
+		t.Fatalf("missing, no proxy: files=%v notes=%v err=%v, want it skipped silently", files, notes, err)
+	}
+	if err := os.WriteFile(env, []byte("HTTPS_PROXY=http://192.0.2.1:8888"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, notes, err = RenderContentMounts([]policy.Mount{m}, t.TempDir(), proxyParams, mounted, writableAt(home))
+	if err != nil || len(files) != 1 || len(notes) != 0 {
+		t.Fatalf("present: files=%v notes=%v err=%v", files, notes, err)
+	}
+	want := "HTTPS_PROXY=http://192.0.2.1:8888\nHTTPS_PROXY=http://127.0.0.1:3128\n"
+	if got := readFile(t, files[0].Host); got != want {
+		t.Errorf("rendered %q, want %q", got, want)
+	}
+}
+
+// TestSec_ContentSourceNoSymlinkInWritableMount: a sandbox can write the
+// directory an append source lies in, so it could replace the file (or a
+// directory on the way) with a link to a host file it cannot see, which the
+// next launch would copy into the sandbox. Such a source is never read
+// through a symlink, and a FIFO there cannot hang the launch.
+func TestSec_ContentSourceNoSymlinkInWritableMount(t *testing.T) {
+	secretDir := t.TempDir()
+	secret := filepath.Join(secretDir, "id_ed25519")
+	if err := os.WriteFile(secret, []byte("PRIVATE KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	if err := os.Symlink(secret, filepath.Join(home, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretDir, filepath.Join(home, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(home, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".env", "sub/id_ed25519", "fifo"} {
+		for _, ifExists := range []bool{false, true} {
+			m := contentMount("/etc/x", policy.ContentAppend, "tail\n", filepath.Join(home, name))
+			m.IfExists = ifExists
+			files, _, err := RenderContentMounts([]policy.Mount{m}, t.TempDir(), proxyParams, notMounted, writableAt(home))
+			if err == nil {
+				t.Errorf("%s (if_exists %v): rendered %v, want an error", name, ifExists, files)
+			}
+			for _, f := range files {
+				if strings.Contains(readFile(t, f.Host), "PRIVATE KEY") {
+					t.Errorf("%s: the secret was copied", name)
+				}
+			}
+		}
+	}
+
+	// Outside every writable mount a symlink is followed, as for any ro
+	// mount: dotfile managers link ~/.mavenrc and the like.
+	m := contentMount("/etc/x", policy.ContentAppend, "tail\n", filepath.Join(home, ".env"))
+	files, _, err := RenderContentMounts([]policy.Mount{m}, t.TempDir(), proxyParams, notMounted, noWritable)
+	if err != nil || len(files) != 1 || readFile(t, files[0].Host) != "PRIVATE KEY\ntail\n" {
+		t.Errorf("unwritable source: files=%v err=%v", files, err)
+	}
+}
+
+// A source that is itself a writable mount (a file: true entry) is read from
+// its parent directory.
+func TestRenderContentMounts_SourceIsWritableMount(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := contentMount("/etc/x", policy.ContentAppend, "tail\n", f)
+	files, _, err := RenderContentMounts([]policy.Mount{m}, t.TempDir(), proxyParams, notMounted, writableAt(f))
+	if err != nil || len(files) != 1 || readFile(t, files[0].Host) != "{}\ntail\n" {
+		t.Errorf("files=%v err=%v", files, err)
+	}
+}
+
+func TestWritableRoot(t *testing.T) {
+	home := t.TempDir()
+	codex := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(filepath.Join(codex, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "codex-link")
+	if err := os.Symlink(codex, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &policy.Config{Filesystem: policy.FilesystemConfig{
+		RW: policy.Mounts(filepath.Join(codex, "sessions"), link),
+		RO: policy.Mounts(home),
+	}}
+	opts := Options{RWAppend: []string{"/var/tmp"}}
+	cases := []struct {
+		path, root string
+	}{
+		// The outer mount wins over the one inside it.
+		{filepath.Join(codex, "sessions", "a"), codex},
+		// The symlinked mount covers its target and its own path.
+		{filepath.Join(codex, ".env"), codex},
+		{filepath.Join(link, ".env"), link},
+		{"/var/tmp/x", "/var/tmp"},
+		// ro mounts are not writable.
+		{filepath.Join(home, ".bashrc"), ""},
+		{"/var/tmpfoo", ""},
+	}
+	for _, c := range cases {
+		root, ok := WritableRoot(cfg, opts, c.path)
+		if root != c.root || ok != (c.root != "") {
+			t.Errorf("WritableRoot(%s) = %q, %v, want %q", c.path, root, ok, c.root)
+		}
 	}
 }
 

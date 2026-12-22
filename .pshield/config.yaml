@@ -86,6 +86,10 @@
 #       - sandbox: /etc/motd                             # content mount: generated text,
 #         mode: replace                                  #   replace | prepend | append
 #         content: "hello from the sandbox\n"
+#       - sandbox: "{project_root}/.env.local"           # prepend/append combine host: (default:
+#         mode: append                                   #   the sandbox path); if_exists: true
+#         if_exists: true                                #   skips it silently when that is missing
+#         content: "HTTPS_PROXY={{ proxy_url }}\n"
 #     dev_bind:                    # device nodes (--dev-bind; preserves major/minor)
 #       - "/dev/dri"
 #     # An entry may not target this workspace's own <root>/.pshield directory

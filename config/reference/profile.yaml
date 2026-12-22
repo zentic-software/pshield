@@ -80,7 +80,8 @@ filesystem:
     # prepend/append combine it with the file at host: (default: the sandbox
     # path; missing counts as empty). replace takes no host:. Max 64 KiB.
     # content is a text/template: connect, proxy_url, socks_url, proxy_port,
-    # days_ago N, env "NAME".
+    # days_ago N, env "NAME". A host: inside a writable mount is never read
+    # through a symlink: one there stops the launch.
     - sandbox: /etc/ssh/ssh_config
       host: /etc/ssh/ssh_config
       mode: prepend
@@ -88,6 +89,12 @@ filesystem:
         Host * !localhost !127.0.0.1
             ProxyCommand {{ connect }} %h %p
         Match all
+    # if_exists: true (prepend/append only): a missing host file skips the
+    # entry, without the note a skipped entry otherwise gets.
+    - sandbox: "$HOME/.codex/.env"
+      mode: append
+      if_exists: true
+      content: "HTTPS_PROXY={{ proxy_url }}\n"
   dev_bind: # device nodes (--dev-bind keeps major/minor); skipped if missing
     - "/dev/dri"
     # Every sandbox has a private /dev/shm; the host's would show it every

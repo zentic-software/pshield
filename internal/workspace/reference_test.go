@@ -45,7 +45,7 @@ func schemaPaths(typ reflect.Type, prefix string, out map[string]bool) {
 			// Mount has a custom unmarshaler. Only ro takes content mounts,
 			// and only rw takes file and initial.
 			if strings.HasSuffix(prefix, ".ro[]") {
-				for _, k := range []string{"host", "sandbox", "mode", "content"} {
+				for _, k := range []string{"host", "sandbox", "mode", "content", "if_exists"} {
 					out[prefix+"."+k] = true
 				}
 			}

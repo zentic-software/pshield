@@ -203,15 +203,30 @@ filesystem:
         Match all
 ```
 
-| Key       | Notes                                                                                             |
-| --------- | ------------------------------------------------------------------------------------------------- |
-| `sandbox` | Required. Absolute after `$VAR` and `~/` expansion, one file, no globs                            |
-| `mode`    | Required, with no default: `replace`, `prepend`, or `append`                                      |
-| `host`    | The host file combined by `prepend` and `append`. Defaults to `sandbox`. Not valid with `replace` |
-| `content` | A Go `text/template`, validated at load time                                                      |
+| Key         | Notes                                                                                                |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| `sandbox`   | Required. Absolute after `$VAR` and `~/` expansion, one file, no globs                               |
+| `mode`      | Required, with no default: `replace`, `prepend`, or `append`                                         |
+| `host`      | The host file combined by `prepend` and `append`. Defaults to `sandbox`. Not valid with `replace`    |
+| `content`   | A Go `text/template`, validated at load time                                                         |
+| `if_exists` | `true` skips the entry, without a note, when the `host` file is missing. `prepend` and `append` only |
 
 `replace` uses the rendered content alone. `prepend` and `append` join it to the host file with a newline between them,
 and a missing host file counts as empty. The host file is never modified. The rendered result may not exceed 64 KiB.
+
+`if_exists: true` is for a file that only some users have. The Codex profile uses it to add pshield's proxy variables
+after the user's `~/.codex/.env`, a file of variables that Codex loads at startup over its own environment. A proxy set
+there would otherwise replace pshield's. Users without the file get no mount and no note:
+
+```yaml
+filesystem:
+  ro:
+    - sandbox: "$HOME/.codex/.env"
+      mode: append
+      if_exists: true
+      content: |
+        HTTPS_PROXY={{ proxy_url }}
+```
 
 | Function           | Expands to                                                                       |
 | ------------------ | -------------------------------------------------------------------------------- |
@@ -229,7 +244,9 @@ host and its parent directory is mounted from the host, because bubblewrap canno
 
 <Callout kind="security" title="prepend and append read a host file">
   Their `host` path is copied into the sandbox, so it passes the same `pwd.deny` and runtime-directory checks as an
-  `ro` mount. A content mount cannot read a file that an ordinary mount could not.
+  `ro` mount. A content mount cannot read a file that an ordinary mount could not. When the `host` file lies inside a
+  writable mount, a sandbox could have replaced it with a symlink to a file it cannot see. pshield then opens it without
+  following symlinks and accepts only a regular file. A symlink there stops the launch until you remove it.
 </Callout>
 
 Content mounts are valid only under `filesystem.ro`. Under `rw` or `dev_bind` they are a load-time error, and the

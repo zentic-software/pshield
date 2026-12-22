@@ -623,7 +623,8 @@ func runSandbox(profile string, d Defaults, quiet bool, toolArgs []string) (rc i
 			return 1
 		}
 		files, notes, err := sandbox.RenderContentMounts(contentEntries, filesDir, templateParams,
-			func(p string) bool { return sandbox.PathMounted(cfg, opts, p) })
+			func(p string) bool { return sandbox.PathMounted(cfg, opts, p) },
+			func(p string) (string, bool) { return sandbox.WritableRoot(cfg, opts, p) })
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "pshield: %v\n", err)
 			return 1

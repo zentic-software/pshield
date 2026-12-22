@@ -1012,6 +1012,66 @@ environment:
 	}
 }
 
+// TestSec_ContentMountSourceInWritableMount: an append source inside a
+// writable mount (codex.yaml's ~/.codex/.env). if_exists skips a missing one
+// without a note, a present one is combined and read-only, and a symlink a
+// sandbox planted there to a file it cannot see stops the launch instead of
+// copying that file in.
+func TestSec_ContentMountSourceInWritableMount(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".tool")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(dir, ".env")
+	policy := fmt.Sprintf(`filesystem:
+  rw:
+    - %s
+  ro:
+    - %s
+    - sandbox: %s
+      mode: append
+      if_exists: true
+      content: "PROXY={{ proxy_url }}\n"
+network:
+  allow: []
+environment:
+  allow:
+    - PATH
+`, dir, buildDir, envFile)
+	e := newEnv(t, "probe", policy, systemConfig{})
+
+	out, err := e.runProbe(t, runOpts{}, "fs", "stat", envFile, "fail")
+	if err != nil || strings.Contains(out, "skipped") {
+		t.Fatalf("missing: err=%v, want no mount and no note\n%s", err, out)
+	}
+
+	if err := os.WriteFile(envFile, []byte("USER=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.runProbe(t, runOpts{}, "contains", envFile, "USER=1\nPROXY=http://127.0.0.1:3128\n"); err != nil {
+		t.Fatalf("present: %v\n%s", err, out)
+	}
+	if out, err := e.runProbe(t, runOpts{}, "fs", "write", envFile, "fail"); err != nil {
+		t.Fatalf("writable in the sandbox: %v\n%s", err, out)
+	}
+
+	secret := filepath.Join(t.TempDir(), "id_ed25519")
+	if err := os.WriteFile(secret, []byte("PRIVATE KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(envFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, envFile); err != nil {
+		t.Fatal(err)
+	}
+	out, err = e.runProbe(t, runOpts{}, "contains", envFile, "PRIVATE KEY")
+	if err == nil || !strings.Contains(out, "never read through a symlink") {
+		t.Errorf("symlink: err=%v, want the launch refused\n%s", err, out)
+	}
+}
+
 // `pshield-bridge connect HOST PORT` (what ssh's ProxyCommand runs via
 // {{ connect }}) goes through the same tcp policy: an allowed host:22 tunnels
 // and is logged, an unlisted one fails with a policy message.

@@ -16,6 +16,7 @@ filesystem:
     - sandbox: /etc/example/client.conf
       host: /etc/example/client.conf # prepend/append only; default: the sandbox path
       mode: prepend # replace | prepend | append
+      if_exists: true # prepend/append only: skip, without a note, if host is missing
       content: | # text/template: connect, proxy_url, socks_url, proxy_port, days_ago N
         proxy-command = {{ connect }} %h %p
         fallback-proxy = {{ socks_url }}

@@ -89,6 +89,10 @@ func TestMountUnmarshal_Content(t *testing.T) {
     sandbox: /etc/merged
     mode: append
     content: "x"
+  - sandbox: /home/u/.codex/.env
+    mode: append
+    if_exists: true
+    content: "y"
 `
 	var fs FilesystemConfig
 	if err := yaml.Unmarshal([]byte(y), &fs); err != nil {
@@ -99,6 +103,8 @@ func TestMountUnmarshal_Content(t *testing.T) {
 			Content: "Host *\n    ProxyCommand {{ connect }} %h %p\n"},
 		{Sandbox: "/etc/motd", IsContent: true, Mode: ContentReplace, Content: "hi\n"},
 		{Host: "/etc/other", Sandbox: "/etc/merged", IsContent: true, Mode: ContentAppend, Content: "x"},
+		{Host: "/home/u/.codex/.env", Sandbox: "/home/u/.codex/.env", IsContent: true, Mode: ContentAppend,
+			Content: "y", IfExists: true},
 	}
 	for i, w := range want {
 		if fs.RO[i] != w {
@@ -118,6 +124,8 @@ func TestMountUnmarshal_ContentInvalid(t *testing.T) {
 		{"ro:\n  - sandbox: /etc/*.conf\n    mode: replace\n    content: x\n", "globs are not allowed"},
 		{"ro:\n  - sandbox: /a\n    mode: replace\n    content: '{{ nope }}'\n", "content template"},
 		{"ro:\n  - host: /a\n    mode: replace\n", "mode is only valid together with content"},
+		{"ro:\n  - sandbox: /a\n    mode: replace\n    if_exists: true\n    content: x\n", "if_exists is not used with mode: replace"},
+		{"ro:\n  - host: /a\n    if_exists: true\n", "if_exists is only valid together with content"},
 	}
 	for _, c := range cases {
 		var fs FilesystemConfig

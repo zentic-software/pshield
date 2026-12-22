@@ -55,7 +55,7 @@ func OpenProjectPath(base, rel string, create bool) (*os.File, error) {
 			case errors.Is(err, syscall.ENOENT):
 				return nil, fmt.Errorf("open %q: %w", next, os.ErrNotExist)
 			case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
-				return nil, fmt.Errorf("%q is a symlink or not a directory: a project path is only mounted through real directories below %q", next, base)
+				return nil, fmt.Errorf("%q is a symlink or not a directory: only real directories below %q are followed", next, base)
 			case err != nil:
 				return nil, fmt.Errorf("open %q: %w", next, err)
 			}
@@ -70,7 +70,7 @@ func OpenProjectPath(base, rel string, create bool) (*os.File, error) {
 	}
 	if st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
 		syscall.Close(fd)
-		return nil, fmt.Errorf("%q is a symlink: a project path is only mounted through real directories below %q", cur, base)
+		return nil, fmt.Errorf("%q is a symlink: only real directories below %q are followed", cur, base)
 	}
 	return os.NewFile(uintptr(fd), cur), nil
 }
@@ -135,7 +135,7 @@ func OpenProjectMounts(cfg *policy.Config) ([]*os.File, []func(fd int), error) {
 					continue
 				}
 				if err != nil {
-					return fail(err)
+					return fail(fmt.Errorf("project mount: %w", err))
 				}
 				files = append(files, f)
 			}
