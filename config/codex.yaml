@@ -88,6 +88,23 @@ filesystem:
     # needs a compositor with data control (not GNOME's Mutter). Without
     # one, copying falls back to the terminal (OSC 52).
     - "$XDG_RUNTIME_DIR/wayland-[0-9]"
+    # Codex loads ~/.codex/.env at startup over its own environment, so a
+    # proxy set there (one the host needs) replaced pshield's, and every
+    # request failed with "Network unreachable". pshield's lines come last
+    # and win. Read-only, so a run cannot plant variables in the file that
+    # Codex loads outside pshield. No .env, nothing to mount.
+    - sandbox: "$HOME/.codex/.env"
+      mode: append
+      if_exists: true
+      content: |
+        HTTP_PROXY={{ proxy_url }}
+        HTTPS_PROXY={{ proxy_url }}
+        ALL_PROXY={{ socks_url }}
+        NO_PROXY=127.0.0.1,localhost
+        http_proxy={{ proxy_url }}
+        https_proxy={{ proxy_url }}
+        all_proxy={{ socks_url }}
+        no_proxy=127.0.0.1,localhost
 
 environment:
   allow:
